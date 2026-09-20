@@ -1,0 +1,55 @@
+"""Pipeline de procesado: texto -> campos -> validaciones -> confianza."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from docuintel.extraction import InvoiceParser
+from docuintel.ocr import extract_text
+from docuintel.validators import validate_amounts, validate_iban, validate_tax_id
+
+CORE_FIELDS = ["invoice_number", "issue_date", "emitter_tax_id", "base_amount", "total_amount"]
+
+
+def process_document(
+    filename: str, content: bytes, *, min_pdf_text_chars: int = 50, ocr_language: str = "spa"
+) -> dict[str, Any]:
+    """Procesa un documento y devuelve campos, validaciones y confianza [0-1]."""
+    text = extract_text(
+        filename, content, min_pdf_text_chars=min_pdf_text_chars, ocr_language=ocr_language
+    )
+    fields = InvoiceParser().parse(text)
+
+    checks: dict[str, Any] = {}
+    if fields.emitter_tax_id:
+        checks["emitter_tax_id_valid"] = validate_tax_id(fields.emitter_tax_id)
+    if fields.customer_tax_id:
+        checks["customer_tax_id_valid"] = validate_tax_id(fields.customer_tax_id)
+    if fields.iban:
+        checks["iban_valid"] = validate_iban(fields.iban)
+    amounts_ok, amount_errors = validate_amounts(
+        fields.base_amount, fields.tax_amount, fields.total_amount, fields.tax_rate
+    )
+    checks["amounts_consistent"] = amounts_ok
+    if amount_errors:
+        checks["amount_errors"] = amount_errors
+
+    confidence = _confidence(fields.to_dict(), checks)
+    # Regla de negocio: una factura con importes incoherentes SIEMPRE pasa a
+    # revision humana, aunque el resto de campos y validaciones sean correctos.
+    needs_review = confidence < 0.8 or not amounts_ok
+    return {
+        "raw_text": text,
+        "fields": fields.to_dict(),
+        "validation": checks,
+        "confidence": confidence,
+        "needs_review": needs_review,
+    }
+
+
+def _confidence(fields: dict[str, Any], checks: dict[str, Any]) -> float:
+    found = sum(1 for f in CORE_FIELDS if fields.get(f) is not None)
+    completeness = found / len(CORE_FIELDS)
+    bool_checks = [v for v in checks.values() if isinstance(v, bool)]
+    correctness = sum(bool_checks) / len(bool_checks) if bool_checks else 0.5
+    return round(0.6 * completeness + 0.4 * correctness, 3)

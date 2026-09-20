@@ -1,0 +1,105 @@
+# 📄 DocuIntel Facturas — Document Intelligence (IDP)
+
+Servicio de **procesamiento inteligente de documentos** que recibe facturas (PDF nativo, PDF escaneado, imagen o texto), extrae automáticamente los campos clave, **valida los identificadores fiscales españoles** (NIF/NIE/CIF con dígito de control, IBAN con módulo 97) y la **coherencia aritmética** de los importes, y asigna una **puntuación de confianza** que decide si la factura pasa directa o necesita revisión humana (*human-in-the-loop*).
+
+> **Por qué este proyecto**: la automatización documental (cuentas a pagar, siniestros, contratación) es uno de los casos de uso de IA más contratados por banca, seguros y consultoras en España, y las ofertas de *NLP/AI Engineer* piden exactamente esta combinación: OCR + extracción + validación de negocio + arquitectura asíncrona con colas.
+
+---
+
+## ✨ Qué hace
+
+1. **Ingesta vía API** (`POST /documents`): el fichero se persiste y el procesado se **encola en Celery** (respuesta inmediata `202 Accepted`).
+2. **Extracción de texto por formato**: PDF nativo → `pypdf`; PDF escaneado o imagen → **Tesseract OCR** (modelo español); `.txt` directo (útil para demos).
+3. **Parsing de campos** con reglas robustas a formatos españoles: nº de factura, fecha (incluye "15 de julio de 2026"), NIF/CIF de emisor y cliente, base imponible, tipo y cuota de IVA, total e IBAN. Importes en formato `1.234,56 €` o `1,234.56`.
+4. **Validación de negocio**: dígito de control de NIF/NIE/CIF, checksum IBAN (mod-97), y `base + IVA = total` con tolerancia de céntimos.
+5. **Confianza y triaje**: score [0-1] combinando completitud (60 %) y validaciones (40 %); si `< 0.8` → `needs_review`.
+6. **Consulta de resultados**: `GET /documents/{id}` (estado + campos + validaciones), listados filtrables y `/stats`.
+
+## 🏗️ Arquitectura
+
+```
+ cliente ──POST /documents──▶ API FastAPI ──┬─▶ PostgreSQL (estado + resultados JSON)
+                 202 + id                   ├─▶ volumen /data/uploads (fichero)
+                                            └─▶ Redis (cola Celery)
+                                                     │
+                                              worker Celery ──▶ pipeline:
+                                                     │     extract_text (pypdf | Tesseract)
+                                                     │     → InvoiceParser (regex ES)
+                                                     │     → validadores fiscales
+                                                     │     → confianza + needs_review
+                                                     └──▶ actualiza PostgreSQL
+ cliente ──GET /documents/{id}──▶ API ──▶ PostgreSQL
+```
+
+Piezas clave del código (`src/docuintel/`): `validators.py` (NIF/NIE/CIF/IBAN/importes), `extraction.py` (parser), `ocr.py` (estrategia de texto por formato), `pipeline.py` (orquestación pura y testeable), `processing.py` (modo síncrono o Celery), `tasks.py` (worker), `db.py` (SQLAlchemy 2.0), `api/main.py`.
+
+**Decisión de diseño**: el pipeline es una **función pura** sin dependencia de Celery ni de la BD → los tests lo ejecutan inline (`DOCU_SYNC_PROCESSING=true`) y el worker de producción reutiliza el mismo código. SQLite en tests, PostgreSQL en Docker, sin cambiar una línea.
+
+## 🚀 Arranque local con Docker
+
+```bash
+docker compose up --build -d
+```
+
+| Servicio | Descripción |
+|---|---|
+| `api` (http://localhost:8020, docs en `/docs`) | FastAPI |
+| `worker` | Celery (concurrencia 2, `acks_late`, reintentos) |
+| `redis` | Broker/backend de la cola |
+| `postgres` | Persistencia de documentos y resultados |
+
+Demo en 10 segundos:
+
+```bash
+make demo
+# Sube data/samples/factura_ejemplo.txt y devuelve:
+# {"status": "done", "confidence": 1.0, "fields": {"invoice_number": "2026-0147",
+#   "total_amount": 6050.0, "iban": "ES9121000418450200051332", ...},
+#  "validation": {"emitter_tax_id_valid": true, "amounts_consistent": true, ...}}
+```
+
+Con un PDF real: `curl -X POST http://localhost:8020/documents -F "file=@factura.pdf"`.
+
+Sin Docker (modo síncrono + SQLite): `make install && make run`.
+
+## ⚙️ Configuración
+
+| Variable | Por defecto | Descripción |
+|---|---|---|
+| `DOCU_DATABASE_URL` | `sqlite:///./data/docuintel.db` | SQLAlchemy URL (PostgreSQL en Docker) |
+| `DOCU_STORAGE_DIR` | `data/uploads` | Volumen compartido api↔worker |
+| `DOCU_SYNC_PROCESSING` | `false` | `true` = procesa en el request (dev/tests) |
+| `DOCU_CELERY_BROKER_URL` | `redis://redis:6379/0` | Broker Celery |
+| `DOCU_OCR_LANGUAGE` | `spa` | Idioma Tesseract |
+| `DOCU_MAX_UPLOAD_MB` | `15` | Límite de subida |
+
+## ✅ Tests automatizados
+
+```bash
+make install && make test
+```
+
+Cobertura: **validadores fiscales** (DNI/NIE con letra de control correcta e incorrecta, CIF con algoritmo oficial, IBAN mod-97 y longitudes por país, coherencia de importes — 17 casos), **parser** (formatos de importe español/anglosajón, 3 formatos de fecha, factura completa campo a campo), **pipeline** (factura válida → confianza ≥ 0.8; total manipulado → `amounts_consistent=false` y revisión; documento sin datos → baja confianza; formato no soportado) y **API end-to-end** (subida→consulta con campos extraídos, 415/422/404, listado filtrado y stats). Sin OCR ni servicios externos en tests: rápidos y deterministas.
+
+## 🔁 CI/CD (GitHub Actions)
+
+- **`ci.yml`**: `ruff` + `pytest` + build Docker de validación en cada push/PR.
+- **`deploy.yml`** (tag `vX.Y.Z`): build+push a **GHCR** → túnel **WireGuard** → SSH al VPS netcup → `deploy.sh` (pull, up, smoke test, rollback). La misma imagen sirve para `api` y `worker`.
+
+## 🏭 Despliegue a producción (VPS netcup + VPN)
+
+Guía completa: [`deploy/DESPLIEGUE_NETCUP.md`](deploy/DESPLIEGUE_NETCUP.md). Resumen: `setup-vps.sh` (Docker+ufw+WireGuard) → peers VPN → login GHCR → clonar en `/opt/docuintel-facturas` → `.env` (contraseña de PostgreSQL, owner) → `TAG=latest ./deploy/scripts/deploy.sh` → secretos en GitHub → desplegar con tags. API solo accesible por VPN tras Caddy TLS. Escalar procesado = `docker compose up -d --scale worker=4`.
+
+## 🔐 Seguridad y robustez
+
+- Workers con `acks_late` + reintentos: un documento no se pierde si el worker cae.
+- Validación estricta de formato/tamaño antes de tocar disco; contenedores non-root.
+- Los ficheros nunca salen del VPS (requisito habitual de cumplimiento en banca/seguros).
+- Postgres con healthcheck como *gate* de arranque; backups de volúmenes documentados.
+
+## 🗺️ Posibles extensiones
+
+Extracción con LLM local como *fallback* de los regex (interfaz ya aislada), clasificación de tipo documental (factura/recibo/contrato), cola de revisión humana con UI, export a formato FacturaE/SII de la AEAT, y métricas Prometheus por etapa del pipeline.
+
+---
+*Proyecto de portfolio orientado a roles **NLP Engineer / AI Engineer** en banca, seguros y consultoría. Licencia MIT.*

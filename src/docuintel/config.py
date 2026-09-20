@@ -1,0 +1,35 @@
+"""Configuracion 12-factor. Prefijo de entorno: DOCU_."""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="DOCU_", env_file=".env", extra="ignore")
+
+    app_name: str = "docuintel-facturas"
+    environment: str = "dev"
+    log_level: str = "INFO"
+
+    # Persistencia
+    database_url: str = "sqlite:///./data/docuintel.db"
+    storage_dir: str = "data/uploads"
+
+    # Procesado asincrono. Si sync_processing=True el documento se procesa en el
+    # propio request (tests / entornos sin worker). En Docker se usa Celery+Redis.
+    sync_processing: bool = False
+    celery_broker_url: str = "redis://redis:6379/0"
+    celery_result_backend: str = "redis://redis:6379/1"
+
+    # Limites
+    max_upload_mb: int = 15
+
+    # Umbral minimo de texto extraible antes de recurrir a OCR (PDF escaneado)
+    min_pdf_text_chars: int = 50
+    ocr_language: str = "spa"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

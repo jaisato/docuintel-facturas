@@ -1,0 +1,82 @@
+# PRODUCCION (VPS netcup): misma imagen para api y worker, desde GHCR.
+services:
+  api:
+    image: ghcr.io/${GITHUB_OWNER:?definir}/docuintel-facturas:${TAG:-latest}
+    ports:
+      - "127.0.0.1:8020:8000"
+    environment: &app_env
+      DOCU_ENVIRONMENT: production
+      DOCU_DATABASE_URL: postgresql+psycopg://docuintel:${POSTGRES_PASSWORD:?definir}@postgres:5432/docuintel
+      DOCU_STORAGE_DIR: /data/uploads
+      DOCU_SYNC_PROCESSING: "false"
+      DOCU_CELERY_BROKER_URL: redis://redis:6379/0
+      DOCU_CELERY_RESULT_BACKEND: redis://redis:6379/1
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    deploy:
+      resources:
+        limits: { memory: 1g }
+
+  worker:
+    image: ghcr.io/${GITHUB_OWNER:?definir}/docuintel-facturas:${TAG:-latest}
+    command: celery -A docuintel.tasks worker --loglevel=INFO --concurrency=2
+    environment: *app_env
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    deploy:
+      resources:
+        limits: { memory: 2g }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: docuintel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?definir}
+      POSTGRES_DB: docuintel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docuintel"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.8
+    ports:
+      - "${VPN_BIND_IP:-0.0.0.0}:443:443"
+      - "${VPN_BIND_IP:-0.0.0.0}:80:80"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  uploads:
+  pgdata:
+  caddy-data:
