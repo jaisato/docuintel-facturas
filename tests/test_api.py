@@ -53,3 +53,33 @@ def test_listado_y_stats(client):
 
     stats = client.get("/stats").json()
     assert stats["by_status"].get("done", 0) >= 2
+
+
+def test_fichero_mayor_que_el_limite_413(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from docuintel.api.main import create_app
+    from docuintel.config import Settings
+
+    settings = Settings(
+        environment="test",
+        database_url=f"sqlite:///{tmp_path}/test.db",
+        storage_dir=str(tmp_path / "uploads"),
+        sync_processing=True,
+        max_upload_mb=1,
+    )
+    with TestClient(create_app(settings)) as c:
+        payload = io.BytesIO(b"a" * (1024 * 1024 + 1))
+        resp = c.post("/documents", files={"file": ("grande.txt", payload)})
+    assert resp.status_code == 413
+    assert not any((tmp_path / "uploads").iterdir())
+
+
+def test_nombre_de_fichero_largo_se_trunca_conservando_la_extension(client):
+    nombre = "a" * 400 + ".txt"
+    resp = client.post("/documents", files={"file": (nombre, io.BytesIO(SAMPLE))})
+    assert resp.status_code == 202
+    doc = client.get(f"/documents/{resp.json()['document_id']}").json()
+    assert len(doc["filename"]) == 255
+    assert doc["filename"].endswith(".txt")
+    assert doc["status"] == "done"

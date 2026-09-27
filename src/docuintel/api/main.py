@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request, UploadFile
 from sqlalchemy import func, select
+from starlette.concurrency import run_in_threadpool
 
 from docuintel import __version__
 from docuintel.config import Settings, get_settings
@@ -49,12 +50,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ).all()
         return {"by_status": {status: count for status, count in rows}}
 
+    def _store_and_enqueue(session_factory, doc_id: str, filename: str, ext: str, content: bytes):
+        stored_path = Path(settings.storage_dir) / f"{doc_id}{ext}"
+        stored_path.write_bytes(content)
+        with session_factory() as session:
+            session.add(Document(id=doc_id, filename=filename, status="pending"))
+            session.commit()
+        return enqueue(doc_id, str(stored_path), settings, session_factory)
+
     @app.post("/documents", status_code=202, tags=["documentos"])
     async def upload_document(request: Request, file: UploadFile):
-        content = await file.read()
-        if len(content) > settings.max_upload_mb * 1024 * 1024:
+        max_bytes = settings.max_upload_mb * 1024 * 1024
+        content = await file.read(max_bytes + 1)  # nunca carga en memoria mas del limite
+        if len(content) > max_bytes:
             raise HTTPException(413, f"Fichero > {settings.max_upload_mb} MB")
-        filename = file.filename or "documento"
+        # Solo el nombre base, y como mucho 255 caracteres (limite de la columna): conserva
+        # la extension y evita un error de BD con el fichero ya escrito en disco.
+        filename = Path(file.filename or "").name[-255:] or "documento"
         ext = Path(filename).suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
             raise HTTPException(415, f"Formato no soportado: {ext}")
@@ -62,14 +74,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, "Fichero vacio")
 
         doc_id = str(uuid.uuid4())
-        stored_path = Path(settings.storage_dir) / f"{doc_id}{ext}"
-        stored_path.write_bytes(content)
-
-        session_factory = request.app.state.session_factory
-        with session_factory() as session:
-            session.add(Document(id=doc_id, filename=filename, status="pending"))
-            session.commit()
-        mode = enqueue(doc_id, str(stored_path), settings, session_factory)
+        # Escritura en disco, BD y encolado (o procesado OCR en modo sincrono) son
+        # bloqueantes: fuera del event loop.
+        mode = await run_in_threadpool(
+            _store_and_enqueue, request.app.state.session_factory, doc_id, filename, ext, content
+        )
         return {"document_id": doc_id, "status": "accepted", "processing_mode": mode}
 
     @app.get("/documents", tags=["documentos"])
