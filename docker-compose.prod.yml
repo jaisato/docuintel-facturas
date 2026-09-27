@@ -29,6 +29,9 @@ services:
   worker:
     image: ghcr.io/${GITHUB_OWNER:?definir}/docuintel-facturas:${TAG:-latest}
     command: celery -A docuintel.tasks worker --loglevel=INFO --concurrency=2
+    # Sin servidor HTTP: desactiva el HEALTHCHECK de la imagen (sondea :8000/health).
+    healthcheck:
+      disable: true
     environment: *app_env
     volumes:
       - uploads:/data/uploads
