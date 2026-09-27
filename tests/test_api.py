@@ -92,3 +92,23 @@ def test_sqlite_crea_el_directorio_de_la_base_de_datos(tmp_path):
     with build_session_factory(f"sqlite:///{db_path}")() as session:
         assert session.bind is not None
     assert db_path.exists()
+
+
+def test_sqlite_en_memoria_funciona_desde_el_threadpool(tmp_path):
+    """La subida guarda en BD desde el threadpool: con :memory: debe ver las tablas."""
+    from fastapi.testclient import TestClient
+
+    from docuintel.api.main import create_app
+    from docuintel.config import Settings
+
+    settings = Settings(
+        environment="test",
+        database_url="sqlite:///:memory:",
+        storage_dir=str(tmp_path / "uploads"),
+        sync_processing=True,
+    )
+    with TestClient(create_app(settings)) as c:
+        resp = c.post("/documents", files={"file": ("factura.txt", io.BytesIO(SAMPLE))})
+        assert resp.status_code == 202
+        doc = c.get(f"/documents/{resp.json()['document_id']}").json()
+    assert doc["status"] == "done"
