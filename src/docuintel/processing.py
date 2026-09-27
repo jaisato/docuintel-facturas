@@ -28,6 +28,7 @@ def run_processing(document_id: str, file_path: str, settings: Settings, session
                 content,
                 min_pdf_text_chars=settings.min_pdf_text_chars,
                 ocr_language=settings.ocr_language,
+                max_ocr_pages=settings.max_ocr_pages,
             )
             doc.fields = result["fields"]
             doc.validation = result["validation"]
