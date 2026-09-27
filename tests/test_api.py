@@ -83,3 +83,12 @@ def test_nombre_de_fichero_largo_se_trunca_conservando_la_extension(client):
     assert len(doc["filename"]) == 255
     assert doc["filename"].endswith(".txt")
     assert doc["status"] == "done"
+
+
+def test_sqlite_crea_el_directorio_de_la_base_de_datos(tmp_path):
+    from docuintel.db import build_session_factory
+
+    db_path = tmp_path / "no" / "existe" / "docuintel.db"
+    with build_session_factory(f"sqlite:///{db_path}")() as session:
+        assert session.bind is not None
+    assert db_path.exists()
