@@ -79,7 +79,8 @@ def validate_amounts(
     errors: list[str] = []
     if base is None or total is None:
         return False, ["Faltan importes para validar (base y/o total)"]
-    if any(value is not None and not math.isfinite(value) for value in (base, tax, total, tax_rate)):
+    values = (base, tax, total, tax_rate)
+    if any(value is not None and not math.isfinite(value) for value in values):
         return False, ["Los importes y el tipo de IVA deben ser finitos"]
     if tax is not None and abs((base + tax) - total) > 0.02:
         errors.append(f"base + IVA != total ({base} + {tax} != {total})")
