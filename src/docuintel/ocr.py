@@ -21,7 +21,12 @@ SUPPORTED_EXTENSIONS = {".txt", ".pdf", ".png", ".jpg", ".jpeg", ".tiff"}
 
 
 def extract_text(
-    filename: str, content: bytes, *, min_pdf_text_chars: int = 50, ocr_language: str = "spa"
+    filename: str,
+    content: bytes,
+    *,
+    min_pdf_text_chars: int = 50,
+    ocr_language: str = "spa",
+    max_ocr_pages: int = 10,
 ) -> str:
     ext = Path(filename).suffix.lower()
     if ext == ".txt":
@@ -30,7 +35,7 @@ def extract_text(
         text = _pdf_text(content)
         if len(text.strip()) >= min_pdf_text_chars:
             return text
-        return _ocr_pdf(content, ocr_language)
+        return _ocr_pdf(content, ocr_language, max_ocr_pages)
     if ext in {".png", ".jpg", ".jpeg", ".tiff"}:
         return _ocr_image(content, ocr_language)
     raise UnsupportedFormatError(
@@ -45,11 +50,11 @@ def _pdf_text(content: bytes) -> str:
     return "\n\n".join(page.extract_text() or "" for page in reader.pages)
 
 
-def _ocr_pdf(content: bytes, language: str) -> str:
+def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
     import pytesseract  # requiere tesseract-ocr + tesseract-ocr-spa
     from pdf2image import convert_from_bytes  # requiere poppler-utils
 
-    pages = convert_from_bytes(content, dpi=300)
+    pages = convert_from_bytes(content, dpi=300, first_page=1, last_page=max_pages)
     return "\n\n".join(pytesseract.image_to_string(p, lang=language) for p in pages)
 
 

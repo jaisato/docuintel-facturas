@@ -12,11 +12,20 @@ CORE_FIELDS = ["invoice_number", "issue_date", "emitter_tax_id", "base_amount", 
 
 
 def process_document(
-    filename: str, content: bytes, *, min_pdf_text_chars: int = 50, ocr_language: str = "spa"
+    filename: str,
+    content: bytes,
+    *,
+    min_pdf_text_chars: int = 50,
+    ocr_language: str = "spa",
+    max_ocr_pages: int = 10,
 ) -> dict[str, Any]:
     """Procesa un documento y devuelve campos, validaciones y confianza [0-1]."""
     text = extract_text(
-        filename, content, min_pdf_text_chars=min_pdf_text_chars, ocr_language=ocr_language
+        filename,
+        content,
+        min_pdf_text_chars=min_pdf_text_chars,
+        ocr_language=ocr_language,
+        max_ocr_pages=max_ocr_pages,
     )
     fields = InvoiceParser().parse(text)
 

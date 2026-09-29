@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     # Umbral minimo de texto extraible antes de recurrir a OCR (PDF escaneado)
     min_pdf_text_chars: int = 50
     ocr_language: str = "spa"
+    # Paginas maximas a rasterizar en PDFs escaneados: cada pagina a 300 dpi ocupa ~25 MB
+    # en memoria, y un PDF de pocos KB puede declarar miles de paginas.
+    max_ocr_pages: int = 10
 
 
 @lru_cache
