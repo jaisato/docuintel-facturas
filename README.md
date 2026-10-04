@@ -83,7 +83,7 @@ Cobertura: **validadores fiscales** (DNI/NIE con letra de control correcta e inc
 
 ## 🔁 CI/CD (GitHub Actions)
 
-- **`ci.yml`**: `ruff` + `pytest` + build Docker de validación en cada push/PR.
+- **`ci.yml`**: en cada push/PR invoca el workflow reutilizable [`python-ci`](https://github.com/jaisato/.github/blob/main/.github/workflows/python-ci.yml) de `jaisato/.github`: `ruff` + `pytest` + build Docker de validación. El fichero solo contiene las entradas propias del repo (versión de Python, comando de instalación, flags).
 - **`deploy.yml`** (tag `vX.Y.Z`): build+push a **GHCR** → túnel **WireGuard** → SSH al VPS netcup → `deploy.sh` (pull, up, smoke test, rollback). La misma imagen sirve para `api` y `worker`.
 
 ## 🏭 Despliegue a producción (VPS netcup + VPN)
