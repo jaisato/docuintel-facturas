@@ -21,6 +21,11 @@ celery_app.conf.update(
     task_acks_late=True,
     worker_prefetch_multiplier=1,
     task_time_limit=300,
+    # Al agotar el limite duro Celery mata el proceso hijo sin pasar por el
+    # `except` de run_processing y el documento se quedaba en "processing" para
+    # siempre. El limite blando lanza SoftTimeLimitExceeded (una Exception)
+    # dentro de la tarea: el documento queda en "error" con su motivo.
+    task_soft_time_limit=270,
     broker_connection_retry_on_startup=True,
 )
 

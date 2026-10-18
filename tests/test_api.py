@@ -1,6 +1,8 @@
 import io
 from pathlib import Path
 
+import pytest
+
 SAMPLE = (Path(__file__).parent.parent / "data" / "samples" / "factura_ejemplo.txt").read_bytes()
 
 
@@ -112,3 +114,23 @@ def test_sqlite_en_memoria_funciona_desde_el_threadpool(tmp_path):
         assert resp.status_code == 202
         doc = c.get(f"/documents/{resp.json()['document_id']}").json()
     assert doc["status"] == "done"
+
+
+def test_fallo_al_encolar_responde_503_y_no_deja_el_documento_pendiente(client, monkeypatch):
+    from docuintel.api import main
+
+    def broker_caido(*args, **kwargs):
+        raise ConnectionError("redis://redis:6379/0 no responde")
+
+    monkeypatch.setattr(main, "enqueue", broker_caido)
+    resp = client.post("/documents", files={"file": ("factura.txt", io.BytesIO(SAMPLE))})
+    assert resp.status_code == 503
+    docs = client.get("/documents").json()["documents"]
+    assert [d["status"] for d in docs] == ["error"]
+    assert "redis" not in docs[0]["error"]
+
+
+def test_el_worker_tiene_limite_blando_antes_del_duro():
+    tasks = pytest.importorskip("docuintel.tasks")
+    conf = tasks.celery_app.conf
+    assert conf.task_soft_time_limit < conf.task_time_limit
