@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,6 +17,8 @@ from docuintel.db import Document, build_session_factory
 from docuintel.logging_conf import configure_logging
 from docuintel.ocr import SUPPORTED_EXTENSIONS
 from docuintel.processing import enqueue
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -56,7 +59,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with session_factory() as session:
             session.add(Document(id=doc_id, filename=filename, status="pending"))
             session.commit()
-        return enqueue(doc_id, str(stored_path), settings, session_factory)
+        try:
+            return enqueue(doc_id, str(stored_path), settings, session_factory)
+        except Exception as exc:
+            # Sin broker (Redis caido) el documento se quedaba en "pending" para
+            # siempre y el cliente recibia un 500 sin saber que hacer.
+            logger.exception("No se pudo encolar %s", doc_id)
+            with session_factory() as session:
+                doc = session.get(Document, doc_id)
+                if doc is not None:
+                    doc.status = "error"
+                    doc.error = "No se pudo encolar el procesado"
+                    session.commit()
+            raise HTTPException(
+                503, "Cola de procesado no disponible; reintenta mas tarde"
+            ) from exc
 
     @app.post("/documents", status_code=202, tags=["documentos"])
     async def upload_document(request: Request, file: UploadFile):

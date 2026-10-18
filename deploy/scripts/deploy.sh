@@ -12,6 +12,9 @@ TAG="${TAG:-latest}"
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
+# docker/metadata-action publica las versiones sin la "v" del tag de git
+# (v1.2.0 -> imagen :1.2.0): TAG=v1.2.0 hacia un pull de una imagen inexistente.
+if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then TAG="${TAG#v}"; fi
 export TAG
 
 PREV="$(cat .last_tag 2>/dev/null || echo '')"
