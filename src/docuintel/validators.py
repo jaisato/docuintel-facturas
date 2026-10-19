@@ -16,6 +16,10 @@ DNI_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
 CIF_ORG_LETTERS = "ABCDEFGHJNPQRSUVW"
 CIF_LETTER_CONTROL = "JABCDEFGHI"
 IBAN_LENGTHS = {"ES": 24, "PT": 25, "FR": 27, "DE": 22, "IT": 27}
+# ISO 13616 fija el maximo en 34 caracteres. Sin este tope, una cadena larga
+# de un pais no listado llega a int() con mas de 4300 digitos, que es el
+# limite de conversion de Python 3.11+: ValueError en vez de "IBAN invalido".
+IBAN_MAX_LENGTH = 34
 
 
 def _clean(value: str) -> str:
@@ -63,6 +67,8 @@ def validate_tax_id(value: str) -> bool:
 def validate_iban(value: str) -> bool:
     v = _clean(value)
     if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]+", v):
+        return False
+    if len(v) > IBAN_MAX_LENGTH:
         return False
     country = v[:2]
     if country in IBAN_LENGTHS and len(v) != IBAN_LENGTHS[country]:
