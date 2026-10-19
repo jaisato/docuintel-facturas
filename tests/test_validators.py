@@ -84,3 +84,8 @@ def test_amount_validation_rejects_non_finite_values(position, invalid):
     ok, errors = validate_amounts(*values)
     assert not ok
     assert errors
+
+
+def test_iban_demasiado_largo_es_invalido_no_excepcion():
+    """ISO 13616 corta en 34: sin el tope, int() revienta pasados 4300 digitos."""
+    assert validate_iban("ZZ00" + "A" * 5000) is False
