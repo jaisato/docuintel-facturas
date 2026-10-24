@@ -134,3 +134,33 @@ def test_el_worker_tiene_limite_blando_antes_del_duro():
     tasks = pytest.importorskip("docuintel.tasks")
     conf = tasks.celery_app.conf
     assert conf.task_soft_time_limit < conf.task_time_limit
+
+
+def test_factura_incoherente_queda_en_needs_review(client):
+    manipulada = SAMPLE.decode("utf-8").replace("6.050,00", "9.999,00").encode("utf-8")
+    resp = client.post("/documents", files={"file": ("erronea.txt", io.BytesIO(manipulada))})
+    assert resp.status_code == 202
+    doc_id = resp.json()["document_id"]
+    doc = client.get(f"/documents/{doc_id}").json()
+    assert doc["status"] == "needs_review"
+
+
+def test_autenticacion_por_api_key_cuando_esta_configurada(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from docuintel.api.main import create_app
+    from docuintel.config import Settings
+
+    settings = Settings(
+        environment="prod",
+        api_key="secreto-docu",
+        database_url=f"sqlite:///{tmp_path}/auth.db",
+        storage_dir=str(tmp_path / "uploads"),
+        sync_processing=True,
+    )
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/health").status_code == 200
+        assert c.get("/documents").status_code == 401
+        assert c.get("/stats").status_code == 401
+        assert c.get("/documents", headers={"X-API-Key": "secreto-docu"}).status_code == 200
+        assert c.get("/stats", headers={"X-API-Key": "secreto-docu"}).status_code == 200

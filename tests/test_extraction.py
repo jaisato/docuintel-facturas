@@ -46,3 +46,15 @@ class TestInvoiceParser:
         fields = InvoiceParser().parse("Esto es un correo sin informacion fiscal.")
         assert fields.invoice_number is None
         assert fields.total_amount is None
+
+    def test_subtotal_no_se_confunde_con_total(self):
+        texto = (
+            "Factura n: 2026-0999\n"
+            "Subtotal: 1.000,00 €\n"
+            "IVA (21%): 210,00 €\n"
+            "Total: 1.210,00 €\n"
+        )
+        fields = InvoiceParser().parse(texto)
+        assert fields.base_amount == 1000.0
+        assert fields.tax_amount == 210.0
+        assert fields.total_amount == 1210.0

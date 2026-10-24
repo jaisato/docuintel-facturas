@@ -33,7 +33,7 @@ def run_processing(document_id: str, file_path: str, settings: Settings, session
             doc.fields = result["fields"]
             doc.validation = result["validation"]
             doc.confidence = result["confidence"]
-            doc.status = "done"
+            doc.status = "needs_review" if result.get("needs_review") else "done"
             doc.error = None
         except Exception as exc:  # noqa: BLE001 - el worker no debe morir
             logger.exception("Error procesando %s", document_id)
