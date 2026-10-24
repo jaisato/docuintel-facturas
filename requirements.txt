@@ -9,4 +9,4 @@ celery[redis]>=5.4,<6.0
 pypdf>=6.16.1,<7.0
 pdf2image>=1.17,<2.0
 pytesseract>=0.3.13,<1.0
-Pillow>=12.3,<13.0
+Pillow>=13.0,<14.0
