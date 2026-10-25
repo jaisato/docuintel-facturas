@@ -91,6 +91,8 @@ class InvoiceParser:
             fields.customer_tax_id = unique_ids[1]
 
         base_raw = self._search(text, rf"base\s+imponible\s*[:\s]\s*{AMOUNT}")
+        if not base_raw:
+            base_raw = self._search(text, rf"\b(?:subtotal|sub-total)\s*[:\s]\s*{AMOUNT}")
         fields.base_amount = parse_amount(base_raw) if base_raw else None
 
         rate_raw = self._search(text, r"IVA\s*\(?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
@@ -102,7 +104,9 @@ class InvoiceParser:
         )
         fields.tax_amount = parse_amount(tax_raw) if tax_raw else None
 
-        total_raw = self._search(text, rf"total(?:\s+factura)?\s*[:\s]\s*{AMOUNT}")
+        total_raw = self._search(
+            text, rf"(?<!sub)(?<!sub-)\btotal(?:\s+factura)?\s*[:\s]\s*{AMOUNT}"
+        )
         fields.total_amount = parse_amount(total_raw) if total_raw else None
 
         iban_match = re.search(

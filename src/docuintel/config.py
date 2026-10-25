@@ -22,8 +22,9 @@ class Settings(BaseSettings):
     celery_broker_url: str = "redis://redis:6379/0"
     celery_result_backend: str = "redis://redis:6379/1"
 
-    # Limites
+    # Limites y seguridad
     max_upload_mb: int = 15
+    api_key: str | None = None
 
     # Umbral minimo de texto extraible antes de recurrir a OCR (PDF escaneado)
     min_pdf_text_chars: int = 50

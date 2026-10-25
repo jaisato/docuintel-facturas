@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
@@ -39,13 +40,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
+    def require_api_key(
+        x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    ) -> None:
+        expected = settings.api_key
+        if not expected:
+            if settings.environment.lower() in {"prod", "production"}:
+                raise HTTPException(503, "DOCU_API_KEY no configurada en produccion")
+            return
+        if not x_api_key or not hmac.compare_digest(x_api_key, expected):
+            raise HTTPException(401, "API key invalida o ausente")
+
     @app.get("/health", tags=["sistema"])
     def health(request: Request):
         with request.app.state.session_factory() as session:
             session.execute(select(func.count(Document.id)))
         return {"status": "ok", "version": __version__, "environment": settings.environment}
 
-    @app.get("/stats", tags=["sistema"])
+    @app.get("/stats", tags=["sistema"], dependencies=[Depends(require_api_key)])
     def stats(request: Request):
         with request.app.state.session_factory() as session:
             rows = session.execute(
@@ -75,7 +87,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 503, "Cola de procesado no disponible; reintenta mas tarde"
             ) from exc
 
-    @app.post("/documents", status_code=202, tags=["documentos"])
+    @app.post(
+        "/documents",
+        status_code=202,
+        tags=["documentos"],
+        dependencies=[Depends(require_api_key)],
+    )
     async def upload_document(request: Request, file: UploadFile):
         max_bytes = settings.max_upload_mb * 1024 * 1024
         content = await file.read(max_bytes + 1)  # nunca carga en memoria mas del limite
@@ -98,7 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return {"document_id": doc_id, "status": "accepted", "processing_mode": mode}
 
-    @app.get("/documents", tags=["documentos"])
+    @app.get("/documents", tags=["documentos"], dependencies=[Depends(require_api_key)])
     def list_documents(
         request: Request,
         status: str | None = Query(default=None),
@@ -111,7 +128,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             docs = session.scalars(query).all()
         return {"documents": [d.to_dict(include_fields=False) for d in docs]}
 
-    @app.get("/documents/{document_id}", tags=["documentos"])
+    @app.get(
+        "/documents/{document_id}",
+        tags=["documentos"],
+        dependencies=[Depends(require_api_key)],
+    )
     def get_document(request: Request, document_id: str):
         with request.app.state.session_factory() as session:
             doc = session.get(Document, document_id)

@@ -88,7 +88,7 @@ Cobertura: **validadores fiscales** (DNI/NIE con letra de control correcta e inc
 
 ## 🏭 Despliegue a producción (VPS netcup + VPN)
 
-Guía completa: [`deploy/DESPLIEGUE_NETCUP.md`](deploy/DESPLIEGUE_NETCUP.md). Resumen: `setup-vps.sh` (Docker+ufw+WireGuard) → peers VPN → login GHCR → clonar en `/opt/docuintel-facturas` → `.env` (contraseña de PostgreSQL, owner) → `TAG=latest ./deploy/scripts/deploy.sh` → secretos en GitHub → desplegar con tags. API solo accesible por VPN tras Caddy TLS. Escalar procesado = `docker compose up -d --scale worker=4`.
+Guía completa: [`deploy/DESPLIEGUE_NETCUP.md`](deploy/DESPLIEGUE_NETCUP.md). Resumen: `setup-vps.sh` (Docker+ufw+WireGuard) → peers VPN → login GHCR → clonar en `/opt/docuintel-facturas` → `.env` (contraseña de PostgreSQL, `DOCU_API_KEY`, owner) → `TAG=latest ./deploy/scripts/deploy.sh` → secretos en GitHub → desplegar con tags. API solo accesible por VPN tras Caddy TLS. Escalar procesado = `docker compose up -d --scale worker=4`.
 
 ## 🔐 Seguridad y robustez
 

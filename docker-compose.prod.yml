@@ -6,6 +6,7 @@ services:
       - "127.0.0.1:8020:8000"
     environment: &app_env
       DOCU_ENVIRONMENT: production
+      DOCU_API_KEY: ${DOCU_API_KEY:?definir}
       DOCU_DATABASE_URL: postgresql+psycopg://docuintel:${POSTGRES_PASSWORD:?definir}@postgres:5432/docuintel
       DOCU_STORAGE_DIR: /data/uploads
       DOCU_SYNC_PROCESSING: "false"
