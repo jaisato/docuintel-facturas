@@ -48,7 +48,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.environment.lower() in {"prod", "production"}:
                 raise HTTPException(503, "DOCU_API_KEY no configurada en produccion")
             return
-        if not x_api_key or not hmac.compare_digest(x_api_key, expected):
+        # En bytes: compare_digest lanza TypeError (500) con str que no son ASCII, y
+        # Starlette decodifica las cabeceras como latin-1.
+        if not x_api_key or not hmac.compare_digest(
+            x_api_key.encode("utf-8"), expected.encode("utf-8")
+        ):
             raise HTTPException(401, "API key invalida o ausente")
 
     @app.get("/health", tags=["sistema"])
