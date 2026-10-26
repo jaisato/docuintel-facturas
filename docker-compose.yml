@@ -3,7 +3,8 @@ services:
   api:
     build: .
     ports:
-      # Solo en loopback: la API no tiene autenticacion y sirve facturas (NIF, IBAN).
+      # Solo en loopback: en local (sin DOCU_API_KEY) la API no exige clave y sirve
+      # facturas (NIF, IBAN).
       - "127.0.0.1:8020:8000"
     environment: &app_env
       DOCU_ENVIRONMENT: local

@@ -72,6 +72,9 @@ def parse_date(text: str) -> str | None:
 
 
 AMOUNT = r"([\d.,]+)\s*(?:€|EUR)?"
+# Un numero seguido de "%" es un tipo, no un importe ("Tipo de IVA: 21%"). La
+# comprobacion absorbe los digitos restantes para que el regex no retroceda a "2".
+NOT_PERCENT = r"(?![\d.,]*\s*%)"
 
 
 class InvoiceParser:
@@ -79,7 +82,10 @@ class InvoiceParser:
         fields = InvoiceFields()
         fields.invoice_number = self._search(
             text,
-            r"(?:factura|invoice)\s*(?:n[ºo°.:]*|num\.?:?|numero:?|#)?\s*[:\s]\s*([A-Z0-9][A-Z0-9\-/_]{1,24})",
+            # Con al menos un digito: "Factura simplificada/rectificativa" no es un numero
+            r"(?:factura(?:\s+(?:simplificada|rectificativa|proforma))?|invoice)"
+            r"\s*(?:n[ºo°.:]*|num\.?:?|numero:?|#)?\s*[:\s]\s*"
+            r"((?=[A-Z0-9\-/_]*\d)[A-Z0-9][A-Z0-9\-/_]{1,24})",
         )
         fields.issue_date = parse_date(text)
 
@@ -95,17 +101,20 @@ class InvoiceParser:
             base_raw = self._search(text, rf"\b(?:subtotal|sub-total)\s*[:\s]\s*{AMOUNT}")
         fields.base_amount = parse_amount(base_raw) if base_raw else None
 
-        rate_raw = self._search(text, r"IVA\s*\(?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
+        rate_raw = self._search(text, r"IVA\s*[:(]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
         fields.tax_rate = parse_amount(rate_raw) if rate_raw else None
 
         tax_raw = self._search(
             text,
-            rf"(?:cuota\s+)?IVA(?:\s*\(?\s*\d{{1,2}}(?:[.,]\d{{1,2}})?\s*%\s*\)?)?\s*[:\s]\s*{AMOUNT}",
+            rf"(?:cuota\s+)?IVA(?:\s*\(?\s*\d{{1,2}}(?:[.,]\d{{1,2}})?\s*%\s*\)?)?\s*[:\s]\s*"
+            rf"{AMOUNT}{NOT_PERCENT}",
         )
         fields.tax_amount = parse_amount(tax_raw) if tax_raw else None
 
         total_raw = self._search(
-            text, rf"(?<!sub)(?<!sub-)\btotal(?:\s+factura)?\s*[:\s]\s*{AMOUNT}"
+            text,
+            rf"(?<!sub)(?<!sub-)\btotal"
+            rf"(?:\s+factura|\s+a\s+pagar|\s*\(?\s*IVA\s+incluido\s*\)?)?\s*[:\s]\s*{AMOUNT}",
         )
         fields.total_amount = parse_amount(total_raw) if total_raw else None
 

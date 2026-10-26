@@ -164,3 +164,6 @@ def test_autenticacion_por_api_key_cuando_esta_configurada(tmp_path):
         assert c.get("/stats").status_code == 401
         assert c.get("/documents", headers={"X-API-Key": "secreto-docu"}).status_code == 200
         assert c.get("/stats", headers={"X-API-Key": "secreto-docu"}).status_code == 200
+        # Una clave con caracteres no ASCII es un 401, no un error del servidor
+        mala = {"X-API-Key": "contraseña".encode("latin-1")}
+        assert c.get("/documents", headers=mala).status_code == 401

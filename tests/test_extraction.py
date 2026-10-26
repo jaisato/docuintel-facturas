@@ -58,3 +58,26 @@ class TestInvoiceParser:
         assert fields.base_amount == 1000.0
         assert fields.tax_amount == 210.0
         assert fields.total_amount == 1210.0
+
+    def test_tipo_de_iva_no_se_toma_como_cuota(self):
+        texto = (
+            "Factura nº: F-2026-12\n"
+            "Base imponible: 1.000,00 €\n"
+            "Tipo de IVA: 21%\n"
+            "Cuota IVA: 210,00 €\n"
+            "Total: 1.210,00 €\n"
+        )
+        fields = InvoiceParser().parse(texto)
+        assert fields.tax_rate == 21.0
+        assert fields.tax_amount == 210.0
+
+    def test_total_a_pagar_e_iva_incluido(self):
+        a_pagar = InvoiceParser().parse("Subtotal: 100,00\nIVA (21%): 21,00\nTotal a pagar: 121,00")
+        assert a_pagar.total_amount == 121.0
+        incluido = InvoiceParser().parse("Total (IVA incluido): 60,50 €")
+        assert incluido.total_amount == 60.5
+
+    def test_tipo_de_factura_no_es_su_numero(self):
+        assert InvoiceParser().parse("Factura simplificada\nTotal: 5,00").invoice_number is None
+        simplificada = InvoiceParser().parse("Factura simplificada nº: FS-0012\nTotal: 5,00")
+        assert simplificada.invoice_number == "FS-0012"
