@@ -98,7 +98,7 @@ class InvoiceParser:
 
         base_raw = self._search(text, rf"base\s+imponible\s*[:\s]\s*{AMOUNT}")
         if not base_raw:
-            base_raw = self._search(text, rf"\b(?:subtotal|sub-total)\s*[:\s]\s*{AMOUNT}")
+            base_raw = self._search(text, rf"\bsub[\s-]?total\s*[:\s]\s*{AMOUNT}")
         fields.base_amount = parse_amount(base_raw) if base_raw else None
 
         rate_raw = self._search(text, r"IVA\s*[:(]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
@@ -113,7 +113,7 @@ class InvoiceParser:
 
         total_raw = self._search(
             text,
-            rf"(?<!sub)(?<!sub-)\btotal"
+            rf"(?<!sub)(?<!sub-)(?<!sub\s)\btotal"
             rf"(?:\s+factura|\s+a\s+pagar|\s*\(?\s*IVA\s+incluido\s*\)?)?\s*[:\s]\s*{AMOUNT}",
         )
         fields.total_amount = parse_amount(total_raw) if total_raw else None
