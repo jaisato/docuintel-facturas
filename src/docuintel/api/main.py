@@ -22,6 +22,26 @@ from docuintel.processing import enqueue
 logger = logging.getLogger(__name__)
 
 
+def _key_matches(received: str, expected: str) -> bool:
+    """Compara la API key recibida con la esperada, en bytes y en tiempo constante.
+
+    Starlette decodifica las cabeceras como latin-1, asi que una clave con caracteres
+    no ASCII enviada en UTF-8 (curl, httpx, navegadores) llega como mojibake y recupera
+    sus bytes originales al codificarla de nuevo en latin-1. Se compara con la clave
+    esperada en UTF-8 y, si cabe en latin-1, tambien en latin-1 (clientes que la envien
+    asi), evaluando todas las comparaciones sin cortocircuito. compare_digest con str no
+    ASCII lanzaria TypeError (500).
+    """
+    raw = received.encode("latin-1", errors="replace")
+    candidates = [expected.encode("utf-8")]
+    try:
+        candidates.append(expected.encode("latin-1"))
+    except UnicodeEncodeError:
+        pass
+    matches = [hmac.compare_digest(raw, candidate) for candidate in candidates]
+    return any(matches)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
@@ -48,11 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.environment.lower() in {"prod", "production"}:
                 raise HTTPException(503, "DOCU_API_KEY no configurada en produccion")
             return
-        # En bytes: compare_digest lanza TypeError (500) con str que no son ASCII, y
-        # Starlette decodifica las cabeceras como latin-1.
-        if not x_api_key or not hmac.compare_digest(
-            x_api_key.encode("utf-8"), expected.encode("utf-8")
-        ):
+        if not x_api_key or not _key_matches(x_api_key, expected):
             raise HTTPException(401, "API key invalida o ausente")
 
     @app.get("/health", tags=["sistema"])

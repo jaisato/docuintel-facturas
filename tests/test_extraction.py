@@ -59,6 +59,13 @@ class TestInvoiceParser:
         assert fields.tax_amount == 210.0
         assert fields.total_amount == 1210.0
 
+    def test_sub_total_con_espacio_tampoco_se_confunde_con_total(self):
+        # El OCR suele separar «Sub total» en dos palabras
+        texto = "Sub total: 1.000,00\nIVA (21%): 210,00\nTotal: 1.210,00"
+        fields = InvoiceParser().parse(texto)
+        assert fields.base_amount == 1000.0
+        assert fields.total_amount == 1210.0
+
     def test_tipo_de_iva_no_se_toma_como_cuota(self):
         texto = (
             "Factura nº: F-2026-12\n"

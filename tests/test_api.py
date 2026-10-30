@@ -167,3 +167,26 @@ def test_autenticacion_por_api_key_cuando_esta_configurada(tmp_path):
         # Una clave con caracteres no ASCII es un 401, no un error del servidor
         mala = {"X-API-Key": "contraseña".encode("latin-1")}
         assert c.get("/documents", headers=mala).status_code == 401
+
+
+def test_api_key_con_caracteres_no_ascii_autentica(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from docuintel.api.main import create_app
+    from docuintel.config import Settings
+
+    clave = "clave-ñ-2026"
+    settings = Settings(
+        environment="prod",
+        api_key=clave,
+        database_url=f"sqlite:///{tmp_path}/auth-utf8.db",
+        storage_dir=str(tmp_path / "uploads"),
+        sync_processing=True,
+    )
+    with TestClient(create_app(settings)) as c:
+        # curl, httpx y los navegadores envian la cabecera en UTF-8 y Starlette la
+        # decodifica como latin-1: la clave tiene que seguir autenticando
+        assert c.get("/stats", headers={"X-API-Key": clave.encode("utf-8")}).status_code == 200
+        # y tambien si el cliente la envia en latin-1
+        assert c.get("/stats", headers={"X-API-Key": clave.encode("latin-1")}).status_code == 200
+        assert c.get("/stats", headers={"X-API-Key": "clave-n-2026"}).status_code == 401
