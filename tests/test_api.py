@@ -235,3 +235,43 @@ def test_fallo_al_encolar_borra_el_fichero(client, monkeypatch, tmp_path):
     resp = client.post("/documents", files={"file": ("f.txt", io.BytesIO(SAMPLE))})
     assert resp.status_code == 503
     assert _uploads(tmp_path) == []
+
+
+def test_una_entrega_repetida_no_sobrescribe_un_documento_ya_procesado(tmp_path):
+    import logging
+
+    from fastapi.testclient import TestClient
+
+    from docuintel.api.main import create_app
+    from docuintel.config import Settings
+    from docuintel.processing import run_processing
+
+    settings = Settings(
+        environment="test",
+        database_url=f"sqlite:///{tmp_path}/test.db",
+        storage_dir=str(tmp_path / "uploads"),
+        sync_processing=True,
+    )
+    app = create_app(settings)
+    # configure_logging() sustituye los handlers del root (y con ellos el de caplog):
+    # se escucha directamente al logger del modulo.
+    registros: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = registros.append
+    logging.getLogger("docuintel.processing").addHandler(handler)
+    try:
+        with TestClient(app) as c:
+            resp = c.post("/documents", files={"file": ("factura.txt", io.BytesIO(SAMPLE))})
+            doc_id = resp.json()["document_id"]
+            antes = c.get(f"/documents/{doc_id}").json()
+            assert antes["status"] == "done" and _uploads(tmp_path) == []
+            # Celery con acks_late reentrega la tarea si el worker pierde el broker
+            # entre el commit y el ack: el fichero ya se borro y no hay nada que rehacer.
+            ruta = str(tmp_path / "uploads" / f"{doc_id}.txt")
+            run_processing(doc_id, ruta, settings, app.state.session_factory)
+            despues = c.get(f"/documents/{doc_id}").json()
+    finally:
+        logging.getLogger("docuintel.processing").removeHandler(handler)
+    assert despues["status"] == "done"
+    assert despues["fields"] == antes["fields"] and despues["error"] is None
+    assert any("entrega repetida ignorada" in r.getMessage() for r in registros)

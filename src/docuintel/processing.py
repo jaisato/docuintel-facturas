@@ -54,6 +54,12 @@ def run_processing(document_id: str, file_path: str, settings: Settings, session
         if doc is None:
             logger.error("Documento %s no encontrado", document_id)
             return
+        if doc.status in {"done", "needs_review", "error"} and not Path(file_path).exists():
+            # Entrega repetida de un documento ya terminado cuyo fichero ya se borro
+            # (acks_late: el worker perdio el broker entre el commit y el ack).
+            # Reprocesarlo solo lo dejaria en "error" por el fichero ausente.
+            logger.info("Documento %s ya procesado; entrega repetida ignorada", document_id)
+            return
         doc.status = "processing"
         session.commit()
         try:
