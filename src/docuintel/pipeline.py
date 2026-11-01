@@ -18,6 +18,7 @@ def process_document(
     min_pdf_text_chars: int = 50,
     ocr_language: str = "spa",
     max_ocr_pages: int = 10,
+    max_pdf_pages: int = 50,
 ) -> dict[str, Any]:
     """Procesa un documento y devuelve campos, validaciones y confianza [0-1]."""
     text = extract_text(
@@ -26,6 +27,7 @@ def process_document(
         min_pdf_text_chars=min_pdf_text_chars,
         ocr_language=ocr_language,
         max_ocr_pages=max_ocr_pages,
+        max_pdf_pages=max_pdf_pages,
     )
     fields = InvoiceParser().parse(text)
 

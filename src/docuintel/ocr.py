@@ -27,12 +27,13 @@ def extract_text(
     min_pdf_text_chars: int = 50,
     ocr_language: str = "spa",
     max_ocr_pages: int = 10,
+    max_pdf_pages: int = 50,
 ) -> str:
     ext = Path(filename).suffix.lower()
     if ext == ".txt":
         return content.decode("utf-8", errors="replace")
     if ext == ".pdf":
-        text = _pdf_text(content)
+        text = _pdf_text(content, max_pdf_pages)
         if len(text.strip()) >= min_pdf_text_chars:
             return text
         return _ocr_pdf(content, ocr_language, max_ocr_pages)
@@ -43,11 +44,14 @@ def extract_text(
     )
 
 
-def _pdf_text(content: bytes) -> str:
+def _pdf_text(content: bytes, max_pages: int = 50) -> str:
+    from itertools import islice
+
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(content))
-    return "\n\n".join(page.extract_text() or "" for page in reader.pages)
+    pages = islice(reader.pages, max(1, max_pages))
+    return "\n\n".join(page.extract_text() or "" for page in pages)
 
 
 def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:

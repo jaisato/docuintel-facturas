@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     # Paginas maximas a rasterizar en PDFs escaneados: cada pagina a 300 dpi ocupa ~25 MB
     # en memoria, y un PDF de pocos KB puede declarar miles de paginas.
     max_ocr_pages: int = 10
+    # Paginas maximas de las que se extrae texto con pypdf: un PDF pequeno puede
+    # declarar miles de paginas y ocupar el worker (o el request en modo sincrono)
+    # hasta el limite de tiempo. Una factura no pasa de unas pocas.
+    max_pdf_pages: int = 50
+    # Las facturas contienen datos personales y fiscales: una vez procesado el
+    # documento (con exito o con error) el fichero subido ya no se usa y se borra.
+    delete_uploads_after_processing: bool = True
 
 
 @lru_cache

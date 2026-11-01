@@ -190,3 +190,88 @@ def test_api_key_con_caracteres_no_ascii_autentica(tmp_path):
         # y tambien si el cliente la envia en latin-1
         assert c.get("/stats", headers={"X-API-Key": clave.encode("latin-1")}).status_code == 200
         assert c.get("/stats", headers={"X-API-Key": "clave-n-2026"}).status_code == 401
+
+
+def _uploads(tmp_path):
+    return sorted(p.name for p in (tmp_path / "uploads").iterdir())
+
+
+def test_el_fichero_subido_se_borra_tras_procesarlo(client, tmp_path):
+    ok = client.post("/documents", files={"file": ("factura.txt", io.BytesIO(SAMPLE))})
+    assert ok.status_code == 202
+    roto = client.post("/documents", files={"file": ("roto.pdf", io.BytesIO(b"%PDF-1.4 basura"))})
+    assert roto.status_code == 202
+    assert _uploads(tmp_path) == []
+    doc = client.get(f"/documents/{roto.json()['document_id']}").json()
+    assert doc["status"] == "error"
+    assert "/" not in doc["error"] and str(tmp_path) not in doc["error"]
+
+
+def test_se_pueden_conservar_los_ficheros_subidos(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from docuintel.api.main import create_app
+    from docuintel.config import Settings
+
+    settings = Settings(
+        environment="test",
+        database_url=f"sqlite:///{tmp_path}/test.db",
+        storage_dir=str(tmp_path / "uploads"),
+        sync_processing=True,
+        delete_uploads_after_processing=False,
+    )
+    with TestClient(create_app(settings)) as c:
+        resp = c.post("/documents", files={"file": ("factura.txt", io.BytesIO(SAMPLE))})
+    assert _uploads(tmp_path) == [f"{resp.json()['document_id']}.txt"]
+
+
+def test_fallo_al_encolar_borra_el_fichero(client, monkeypatch, tmp_path):
+    from docuintel.api import main
+
+    def broker_caido(*args, **kwargs):
+        raise ConnectionError("sin broker")
+
+    monkeypatch.setattr(main, "enqueue", broker_caido)
+    resp = client.post("/documents", files={"file": ("f.txt", io.BytesIO(SAMPLE))})
+    assert resp.status_code == 503
+    assert _uploads(tmp_path) == []
+
+
+def test_una_entrega_repetida_no_sobrescribe_un_documento_ya_procesado(tmp_path):
+    import logging
+
+    from fastapi.testclient import TestClient
+
+    from docuintel.api.main import create_app
+    from docuintel.config import Settings
+    from docuintel.processing import run_processing
+
+    settings = Settings(
+        environment="test",
+        database_url=f"sqlite:///{tmp_path}/test.db",
+        storage_dir=str(tmp_path / "uploads"),
+        sync_processing=True,
+    )
+    app = create_app(settings)
+    # configure_logging() sustituye los handlers del root (y con ellos el de caplog):
+    # se escucha directamente al logger del modulo.
+    registros: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = registros.append
+    logging.getLogger("docuintel.processing").addHandler(handler)
+    try:
+        with TestClient(app) as c:
+            resp = c.post("/documents", files={"file": ("factura.txt", io.BytesIO(SAMPLE))})
+            doc_id = resp.json()["document_id"]
+            antes = c.get(f"/documents/{doc_id}").json()
+            assert antes["status"] == "done" and _uploads(tmp_path) == []
+            # Celery con acks_late reentrega la tarea si el worker pierde el broker
+            # entre el commit y el ack: el fichero ya se borro y no hay nada que rehacer.
+            ruta = str(tmp_path / "uploads" / f"{doc_id}.txt")
+            run_processing(doc_id, ruta, settings, app.state.session_factory)
+            despues = c.get(f"/documents/{doc_id}").json()
+    finally:
+        logging.getLogger("docuintel.processing").removeHandler(handler)
+    assert despues["status"] == "done"
+    assert despues["fields"] == antes["fields"] and despues["error"] is None
+    assert any("entrega repetida ignorada" in r.getMessage() for r in registros)

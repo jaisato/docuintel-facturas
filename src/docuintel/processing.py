@@ -7,9 +7,44 @@ from pathlib import Path
 
 from docuintel.config import Settings
 from docuintel.db import Document
+from docuintel.ocr import UnsupportedFormatError
 from docuintel.pipeline import process_document
 
 logger = logging.getLogger(__name__)
+
+# Errores esperables por nombre de clase (sin importar pypdf/PIL/celery aqui).
+_KNOWN_ERRORS = {
+    "PdfReadError": "PDF ilegible o danado",
+    "PdfStreamError": "PDF ilegible o danado",
+    "EmptyFileError": "PDF vacio",
+    "FileNotDecryptedError": "PDF cifrado: no se puede extraer el texto",
+    "UnidentifiedImageError": "Imagen ilegible o en un formato no reconocido",
+    "DecompressionBombError": "Imagen demasiado grande",
+    "SoftTimeLimitExceeded": "Tiempo de procesado agotado",
+    "TesseractNotFoundError": "OCR no disponible en el servidor",
+}
+
+
+def public_error(exc: BaseException) -> str:
+    """Mensaje de error apto para el cliente.
+
+    `doc.error` se devuelve tal cual en GET /documents: con str(exc) el cliente
+    veia rutas del servidor, nombres de fichero internos o detalles de las
+    librerias. El detalle completo sigue en el log (logger.exception).
+    """
+    if isinstance(exc, UnsupportedFormatError):
+        return str(exc)
+    for cls in type(exc).__mro__:
+        if cls.__name__ in _KNOWN_ERRORS:
+            return _KNOWN_ERRORS[cls.__name__]
+    return "Error interno procesando el documento"
+
+
+def discard_upload(file_path: str) -> None:
+    try:
+        Path(file_path).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("No se pudo borrar el fichero subido %s", file_path, exc_info=True)
 
 
 def run_processing(document_id: str, file_path: str, settings: Settings, session_factory) -> None:
@@ -18,6 +53,12 @@ def run_processing(document_id: str, file_path: str, settings: Settings, session
         doc = session.get(Document, document_id)
         if doc is None:
             logger.error("Documento %s no encontrado", document_id)
+            return
+        if doc.status in {"done", "needs_review", "error"} and not Path(file_path).exists():
+            # Entrega repetida de un documento ya terminado cuyo fichero ya se borro
+            # (acks_late: el worker perdio el broker entre el commit y el ack).
+            # Reprocesarlo solo lo dejaria en "error" por el fichero ausente.
+            logger.info("Documento %s ya procesado; entrega repetida ignorada", document_id)
             return
         doc.status = "processing"
         session.commit()
@@ -29,6 +70,7 @@ def run_processing(document_id: str, file_path: str, settings: Settings, session
                 min_pdf_text_chars=settings.min_pdf_text_chars,
                 ocr_language=settings.ocr_language,
                 max_ocr_pages=settings.max_ocr_pages,
+                max_pdf_pages=settings.max_pdf_pages,
             )
             doc.fields = result["fields"]
             doc.validation = result["validation"]
@@ -38,8 +80,12 @@ def run_processing(document_id: str, file_path: str, settings: Settings, session
         except Exception as exc:  # noqa: BLE001 - el worker no debe morir
             logger.exception("Error procesando %s", document_id)
             doc.status = "error"
-            doc.error = str(exc)
+            doc.error = public_error(exc)
         session.commit()
+    # Solo tras confirmar el resultado: si el worker muere antes (acks_late), la
+    # tarea se reentrega y el fichero tiene que seguir ahi.
+    if settings.delete_uploads_after_processing:
+        discard_upload(file_path)
 
 
 def enqueue(document_id: str, file_path: str, settings: Settings, session_factory) -> str:
