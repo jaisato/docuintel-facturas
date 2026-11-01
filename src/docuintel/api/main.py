@@ -17,7 +17,7 @@ from docuintel.config import Settings, get_settings
 from docuintel.db import Document, build_session_factory
 from docuintel.logging_conf import configure_logging
 from docuintel.ocr import SUPPORTED_EXTENSIONS
-from docuintel.processing import enqueue
+from docuintel.processing import discard_upload, enqueue
 
 logger = logging.getLogger(__name__)
 
@@ -88,9 +88,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def _store_and_enqueue(session_factory, doc_id: str, filename: str, ext: str, content: bytes):
         stored_path = Path(settings.storage_dir) / f"{doc_id}{ext}"
         stored_path.write_bytes(content)
-        with session_factory() as session:
-            session.add(Document(id=doc_id, filename=filename, status="pending"))
-            session.commit()
+        try:
+            with session_factory() as session:
+                session.add(Document(id=doc_id, filename=filename, status="pending"))
+                session.commit()
+        except Exception:
+            # Sin fila en BD nadie va a procesar ni borrar el fichero.
+            discard_upload(str(stored_path))
+            raise
         try:
             return enqueue(doc_id, str(stored_path), settings, session_factory)
         except Exception as exc:
@@ -103,6 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     doc.status = "error"
                     doc.error = "No se pudo encolar el procesado"
                     session.commit()
+            discard_upload(str(stored_path))
             raise HTTPException(
                 503, "Cola de procesado no disponible; reintenta mas tarde"
             ) from exc

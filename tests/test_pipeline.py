@@ -50,8 +50,47 @@ def test_ocr_de_pdf_limita_las_paginas_rasterizadas(monkeypatch):
     monkeypatch.setitem(
         sys.modules, "pytesseract", types.SimpleNamespace(image_to_string=lambda p, lang: "texto")
     )
-    monkeypatch.setattr(ocr, "_pdf_text", lambda content: "")  # PDF escaneado, sin texto
+    monkeypatch.setattr(ocr, "_pdf_text", lambda content, *a: "")  # PDF escaneado, sin texto
     texto = ocr.extract_text("escaneada.pdf", b"%PDF", max_ocr_pages=3)
     assert texto == "texto"
     assert llamadas["first_page"] == 1
     assert llamadas["last_page"] == 3
+
+
+def test_extraccion_de_texto_de_pdf_limita_las_paginas(monkeypatch):
+    import io
+
+    from pypdf import PageObject, PdfWriter
+
+    from docuintel import ocr
+
+    writer = PdfWriter()
+    for _ in range(30):
+        writer.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    leidas = []
+    monkeypatch.setattr(PageObject, "extract_text", lambda self, *a, **k: leidas.append(1) or "")
+    ocr._pdf_text(buf.getvalue(), 5)
+    assert len(leidas) == 5
+
+
+def test_errores_internos_no_llegan_al_cliente():
+    from docuintel.ocr import UnsupportedFormatError
+    from docuintel.processing import public_error
+
+    assert public_error(OSError("[Errno 2] /data/uploads/abc.pdf")) == (
+        "Error interno procesando el documento"
+    )
+    assert public_error(UnsupportedFormatError("Formato no soportado: .doc")) == (
+        "Formato no soportado: .doc"
+    )
+
+    class PdfReadError(Exception):  # mismo nombre que la de pypdf
+        pass
+
+    class Hija(PdfReadError):
+        pass
+
+    assert public_error(Hija("xref en /tmp/x")) == "PDF ilegible o danado"
