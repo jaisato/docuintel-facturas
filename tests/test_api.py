@@ -361,3 +361,65 @@ def test_un_fichero_dentro_del_limite_sigue_pasando(tmp_path):
     with _cliente_con_limite(tmp_path) as c:
         resp = c.post("/documents", files={"file": ("factura.txt", io.BytesIO(SAMPLE))})
     assert resp.status_code == 202
+
+
+def _documento_en_curso(tmp_path):
+    from docuintel.db import Document, build_session_factory
+
+    session_factory = build_session_factory(f"sqlite:///{tmp_path}/interrumpido.db")
+    fichero = tmp_path / "uploads" / "doc.pdf"
+    fichero.parent.mkdir(parents=True, exist_ok=True)
+    fichero.write_bytes(b"%PDF-1.4")
+    with session_factory() as session:
+        session.add(Document(id="doc-1", filename="f.pdf", status="processing"))
+        session.add(Document(id="doc-2", filename="g.pdf", status="done"))
+        session.commit()
+    return session_factory, fichero
+
+
+def test_un_procesado_interrumpido_deja_el_documento_en_error(tmp_path):
+    from billiard.exceptions import WorkerLostError
+
+    from docuintel.config import Settings
+    from docuintel.db import Document
+    from docuintel.processing import mark_interrupted
+
+    session_factory, fichero = _documento_en_curso(tmp_path)
+    settings = Settings(environment="test")
+    exc = WorkerLostError("Worker exited prematurely: signal 9 (SIGKILL)")
+    assert mark_interrupted("doc-1", str(fichero), settings, session_factory, exc)
+    # Un documento ya terminado no se toca (p. ej. si el fallo llega tarde)
+    assert not mark_interrupted("doc-2", str(fichero), settings, session_factory, exc)
+    with session_factory() as session:
+        doc = session.get(Document, "doc-1")
+        assert doc.status == "error"
+        assert doc.error == "El procesado se interrumpio de forma inesperada"
+        assert session.get(Document, "doc-2").status == "done"
+    assert not fichero.exists()
+
+
+def test_la_senal_de_fallo_de_celery_marca_el_documento(tmp_path, monkeypatch):
+    tasks = pytest.importorskip("docuintel.tasks")
+    from celery.exceptions import TimeLimitExceeded
+    from celery.signals import task_failure
+
+    from docuintel.config import Settings
+    from docuintel.db import Document
+
+    session_factory, fichero = _documento_en_curso(tmp_path)
+    settings = Settings(environment="test", database_url=f"sqlite:///{tmp_path}/interrumpido.db")
+    monkeypatch.setattr(tasks, "settings", settings)
+    # Otra tarea que falle no es asunto de este manejador
+    otra = type("OtraTarea", (), {"name": "otra.tarea"})()
+    task_failure.send(sender=otra, task_id="t0", exception=TimeLimitExceeded(300),
+                      args=("doc-1", str(fichero)), kwargs={})
+    with session_factory() as session:
+        assert session.get(Document, "doc-1").status == "processing"
+
+    task_failure.send(sender=tasks.process_document_task, task_id="t1",
+                      exception=TimeLimitExceeded(300), args=("doc-1", str(fichero)), kwargs={})
+    with session_factory() as session:
+        doc = session.get(Document, "doc-1")
+        assert doc.status == "error"
+        assert doc.error == "Tiempo de procesado agotado"
+    assert not fichero.exists()
