@@ -24,6 +24,7 @@ _KNOWN_ERRORS = {
     "TimeLimitExceeded": "Tiempo de procesado agotado",
     "WorkerLostError": "El procesado se interrumpio de forma inesperada",
     "TesseractNotFoundError": "OCR no disponible en el servidor",
+    "PDFPopplerTimeoutError": "Tiempo de procesado agotado",
 }
 
 

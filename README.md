@@ -100,6 +100,10 @@ Guía completa: [`deploy/DESPLIEGUE_NETCUP.md`](deploy/DESPLIEGUE_NETCUP.md). Re
 - Validación estricta de formato/tamaño antes de tocar disco; contenedores non-root. El límite de
   `DOCU_MAX_UPLOAD_MB` se aplica al cuerpo de la petición antes de parsear el multipart: un
   `Content-Length` mayor es un 413 sin leer nada, y sin él (chunked) se corta al pasarse.
+- OCR acotado: los PDF escaneados se rasterizan página a página, en grises y con los dpi
+  rebajados para que ninguna página pase de 40 Mpx (un PDF de pocos KB puede declarar páginas
+  de 5 × 5 m); las imágenes solo se decodifican como PNG, JPEG o TIFF, y pdftoppm y tesseract
+  corren con timeout para que no sigan vivos tras el límite de Celery.
 - Los ficheros nunca salen del VPS (requisito habitual de cumplimiento en banca/seguros).
 - Postgres con healthcheck como *gate* de arranque; backups de volúmenes documentados.
 
