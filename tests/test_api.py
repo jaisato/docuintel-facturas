@@ -275,3 +275,89 @@ def test_una_entrega_repetida_no_sobrescribe_un_documento_ya_procesado(tmp_path)
     assert despues["status"] == "done"
     assert despues["fields"] == antes["fields"] and despues["error"] is None
     assert any("entrega repetida ignorada" in r.getMessage() for r in registros)
+
+
+def _volcado_a_temporales(monkeypatch) -> list[int]:
+    """Bytes que el parser multipart de Starlette escribe en sus temporales."""
+    import tempfile
+
+    from starlette import formparsers
+
+    escritos: list[int] = []
+
+    class Registrado(tempfile.SpooledTemporaryFile):
+        def write(self, s):
+            escritos.append(len(s))
+            return super().write(s)
+
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", Registrado)
+    return escritos
+
+
+def _cliente_con_limite(tmp_path, max_upload_mb=1):
+    from fastapi.testclient import TestClient
+
+    from docuintel.api.main import create_app
+    from docuintel.config import Settings
+
+    settings = Settings(
+        environment="test",
+        database_url=f"sqlite:///{tmp_path}/limite.db",
+        storage_dir=str(tmp_path / "uploads"),
+        sync_processing=True,
+        max_upload_mb=max_upload_mb,
+    )
+    return TestClient(create_app(settings))
+
+
+def test_un_cuerpo_declarado_mayor_que_el_limite_es_413_sin_llegar_al_endpoint(
+    tmp_path, monkeypatch
+):
+    from docuintel.api import main
+
+    def no_deberia_llamarse(*args, **kwargs):
+        raise AssertionError("el endpoint no debe procesar un cuerpo demasiado grande")
+
+    monkeypatch.setattr(main, "enqueue", no_deberia_llamarse)
+    escritos = _volcado_a_temporales(monkeypatch)
+    with _cliente_con_limite(tmp_path) as c:
+        payload = io.BytesIO(b"a" * (2 * 1024 * 1024))
+        resp = c.post("/documents", files={"file": ("grande.txt", payload)})
+        assert resp.status_code == 413
+        assert c.get("/documents").json()["documents"] == []
+    # Ni un byte del fichero llego a volcarse a disco
+    assert sum(escritos) == 0
+    assert not any((tmp_path / "uploads").iterdir())
+
+
+def test_un_cuerpo_sin_content_length_se_corta_al_pasar_el_limite(tmp_path, monkeypatch):
+    """Con Transfer-Encoding: chunked no hay Content-Length que mirar: se cuentan bytes."""
+    frontera = "limite"
+    cabecera = (
+        f'--{frontera}\r\nContent-Disposition: form-data; name="file"; '
+        'filename="grande.txt"\r\nContent-Type: text/plain\r\n\r\n'
+    ).encode()
+
+    def trozos():
+        yield cabecera
+        for _ in range(4):
+            yield b"a" * (512 * 1024)
+        yield f"\r\n--{frontera}--\r\n".encode()
+
+    escritos = _volcado_a_temporales(monkeypatch)
+    with _cliente_con_limite(tmp_path) as c:
+        resp = c.post(
+            "/documents",
+            content=trozos(),
+            headers={"Content-Type": f"multipart/form-data; boundary={frontera}"},
+        )
+        assert resp.status_code == 413
+        assert c.get("/documents").json()["documents"] == []
+    assert sum(escritos) <= 1024 * 1024 + 64 * 1024
+    assert not any((tmp_path / "uploads").iterdir())
+
+
+def test_un_fichero_dentro_del_limite_sigue_pasando(tmp_path):
+    with _cliente_con_limite(tmp_path) as c:
+        resp = c.post("/documents", files={"file": ("factura.txt", io.BytesIO(SAMPLE))})
+    assert resp.status_code == 202
