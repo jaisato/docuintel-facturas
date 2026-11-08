@@ -71,14 +71,25 @@ def parse_date(text: str) -> str | None:
     return None
 
 
-AMOUNT = r"([\d.,]+)\s*(?:€|EUR)?"
+# Como mucho 30 caracteres: ningun importe real los pasa, y con `+` la comprobacion
+# NOT_PERCENT recorria de nuevo toda la tira de digitos en cada retroceso (coste
+# cuadratico con un texto como "IVA: 111...1%").
+AMOUNT = r"([\d.,]{1,30})\s*(?:€|EUR)?"
 # Un numero seguido de "%" es un tipo, no un importe ("Tipo de IVA: 21%"). La
 # comprobacion absorbe los digitos restantes para que el regex no retroceda a "2".
 NOT_PERCENT = r"(?![\d.,]*\s*%)"
+_WHITESPACE_RUN = re.compile(r"\s+")
 
 
 class InvoiceParser:
     def parse(self, text: str) -> InvoiceFields:
+        # Los patrones encadenan `\s*`, `[:\s]` y `\s*`: ante una tira larga de
+        # espacios que no acaba en un valor, el motor de regex prueba todas las
+        # formas de repartirla (coste cubico; 2.000 espacios tras "factura" eran un
+        # minuto de CPU sin posibilidad de interrumpirlo, y el fichero lo controla
+        # quien lo sube). Con cada tira reducida a un espacio los patrones casan
+        # igual y el coste es lineal.
+        text = _WHITESPACE_RUN.sub(" ", text)
         fields = InvoiceFields()
         fields.invoice_number = self._search(
             text,
