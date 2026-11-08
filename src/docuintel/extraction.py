@@ -65,9 +65,9 @@ def parse_date(text: str) -> str | None:
         r"\b(\d{1,2})\s+de\s+([a-zA-Z]+)\s+de\s+(\d{4})\b", text, flags=re.IGNORECASE
     )
     if match:
-        month = MONTHS_ES.get(match[2].lower())
-        if month:
-            return f"{int(match[3]):04d}-{month:02d}-{int(match[1]):02d}"
+        month_number = MONTHS_ES.get(match[2].lower())
+        if month_number:
+            return f"{int(match[3]):04d}-{month_number:02d}-{int(match[1]):02d}"
     return None
 
 

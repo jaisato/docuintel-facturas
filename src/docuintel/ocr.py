@@ -83,7 +83,7 @@ def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(content))
-    texts = []
+    texts: list[str] = []
     # Pagina a pagina y en escala de grises (Tesseract binariza igualmente): en
     # memoria solo hay una pagina, no las max_pages en RGB a la vez.
     for number, page in enumerate(islice(reader.pages, max(1, max_pages)), start=1):
