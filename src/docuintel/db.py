@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import JSON, DateTime, Float, String, Text, create_engine
 from sqlalchemy.engine import make_url
@@ -36,7 +37,7 @@ class Document(Base):
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     def to_dict(self, include_fields: bool = True) -> dict:
-        data = {
+        data: dict[str, Any] = {
             "id": self.id,
             "filename": self.filename,
             "status": self.status,

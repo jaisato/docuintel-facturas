@@ -10,6 +10,8 @@ Estrategia:
 from __future__ import annotations
 
 import io
+import math
+from itertools import islice
 from pathlib import Path
 
 
@@ -18,6 +20,21 @@ class UnsupportedFormatError(ValueError):
 
 
 SUPPORTED_EXTENSIONS = {".txt", ".pdf", ".png", ".jpg", ".jpeg", ".tiff"}
+# Decodificadores de Pillow que se aceptan para las imagenes subidas: los de las
+# extensiones soportadas. Sin la lista, Image.open probaba todos los que trae
+# Pillow (PSD, EPS, PCX, SGI...) con cualquier fichero renombrado a .png.
+IMAGE_FORMATS = ("PNG", "JPEG", "TIFF")
+
+OCR_DPI = 300
+# Pixeles maximos de una pagina rasterizada (40 Mpx = 40 MB en escala de grises).
+# Una A4 a 300 dpi son 8,7 Mpx y una A3 17,4 Mpx, pero un PDF de pocos KB puede
+# declarar paginas de 5 x 5 m (200 pulgadas, el maximo del formato): a 300 dpi,
+# 3.600 Mpx que pdftoppm intentaria reservar. Esas paginas se rasterizan a menos dpi.
+MAX_OCR_PAGE_PIXELS = 40_000_000
+# pdftoppm y tesseract son subprocesos: con timeout, pdf2image y pytesseract los
+# matan al agotarlo. El limite blando de Celery interrumpe Python, pero no al
+# subproceso, que seguia consumiendo CPU despues de que la tarea terminara.
+OCR_SUBPROCESS_TIMEOUT_SECONDS = 120
 
 
 def extract_text(
@@ -45,8 +62,6 @@ def extract_text(
 
 
 def _pdf_text(content: bytes, max_pages: int = 50) -> str:
-    from itertools import islice
-
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(content))
@@ -54,17 +69,86 @@ def _pdf_text(content: bytes, max_pages: int = 50) -> str:
     return "\n\n".join(page.extract_text() or "" for page in pages)
 
 
+def _page_pixels(width_pt: float, height_pt: float, dpi: int) -> float:
+    return (abs(width_pt) / 72 * dpi) * (abs(height_pt) / 72 * dpi)
+
+
+def ocr_dpi(width_pt: float, height_pt: float) -> int:
+    """Resolucion a la que rasterizar una pagina sin pasar de MAX_OCR_PAGE_PIXELS."""
+    pixels = _page_pixels(width_pt, height_pt, OCR_DPI)
+    if pixels <= MAX_OCR_PAGE_PIXELS:
+        return OCR_DPI
+    return max(1, math.floor(OCR_DPI * math.sqrt(MAX_OCR_PAGE_PIXELS / pixels)))
+
+
+def _poppler_page_size(info: dict, number: int) -> tuple[float, float]:
+    """Ancho y alto en puntos de una pagina, de la salida de pdfinfo.
+
+    Con rango de paginas pdfinfo escribe una linea por pagina,
+    "Page    2 size:  14400 x 14400 pts", que pdf2image deja como clave y valor.
+    """
+    for key, value in info.items():
+        if key.split() == ["Page", str(number), "size"]:
+            parts = str(value).split()
+            if len(parts) >= 3 and parts[1] == "x":
+                return float(parts[0]), float(parts[2])
+    raise ValueError(f"pdfinfo no da el tamano de la pagina {number}")
+
+
 def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
     import pytesseract  # requiere tesseract-ocr + tesseract-ocr-spa
-    from pdf2image import convert_from_bytes  # requiere poppler-utils
+    from pdf2image import convert_from_bytes, pdfinfo_from_bytes  # requiere poppler-utils
+    from PIL import Image
 
-    pages = convert_from_bytes(content, dpi=300, first_page=1, last_page=max_pages)
-    return "\n\n".join(pytesseract.image_to_string(p, lang=language) for p in pages)
+    last_page = max(1, max_pages)
+    # El tamano de cada pagina se le pregunta a poppler (pdfinfo), que es quien la
+    # rasteriza, y no a pypdf: no leen igual un PDF con claves repetidas, y la
+    # pagina que para pypdf era una A4 podia ser para pdftoppm de 150 x 150
+    # pulgadas (2.025 Mpx a 300 dpi y 3,9 GB de pico con un PDF de 357 bytes).
+    # pdfinfo da el CropBox, asi que se rasteriza ese mismo recuadro (use_cropbox).
+    info = pdfinfo_from_bytes(
+        content, first_page=1, last_page=last_page, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
+    )
+    texts: list[str] = []
+    # Pagina a pagina y en escala de grises (Tesseract binariza igualmente): en
+    # memoria solo hay una pagina, no las max_pages en RGB a la vez.
+    for number in range(1, min(last_page, info["Pages"]) + 1):
+        width_pt, height_pt = _poppler_page_size(info, number)
+        dpi = ocr_dpi(width_pt, height_pt)
+        if not _page_pixels(width_pt, height_pt, dpi) <= MAX_OCR_PAGE_PIXELS:
+            # Ni a 1 dpi cabe (mas de 160 m de lado): se rechaza en vez de rasterizarla.
+            raise Image.DecompressionBombError(
+                f"Pagina {number} de {width_pt:g} x {height_pt:g} puntos: demasiado grande"
+            )
+        images = convert_from_bytes(
+            content,
+            dpi=dpi,
+            first_page=number,
+            last_page=number,
+            grayscale=True,
+            use_cropbox=True,
+            timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS,
+        )
+        texts.extend(
+            pytesseract.image_to_string(
+                image, lang=language, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
+            )
+            for image in images
+        )
+    return "\n\n".join(texts)
 
 
 def _ocr_image(content: bytes, language: str) -> str:
     import pytesseract
     from PIL import Image
 
-    image = Image.open(io.BytesIO(content))
-    return pytesseract.image_to_string(image, lang=language)
+    image = Image.open(io.BytesIO(content), formats=IMAGE_FORMATS)
+    # Pillow solo avisa entre MAX_IMAGE_PIXELS y el doble (89 a 179 Mpx): una
+    # imagen asi ocupa cientos de MB al decodificarla, y otro tanto en tesseract.
+    if image.width * image.height > (Image.MAX_IMAGE_PIXELS or math.inf):
+        raise Image.DecompressionBombError(
+            f"Imagen de {image.width}x{image.height} pixeles: demasiado grande"
+        )
+    return pytesseract.image_to_string(
+        image, lang=language, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
+    )

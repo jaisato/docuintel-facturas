@@ -1,3 +1,5 @@
+import pytest
+
 from docuintel.extraction import InvoiceParser, parse_amount, parse_date
 
 
@@ -88,3 +90,44 @@ class TestInvoiceParser:
         assert InvoiceParser().parse("Factura simplificada\nTotal: 5,00").invoice_number is None
         simplificada = InvoiceParser().parse("Factura simplificada nº: FS-0012\nTotal: 5,00")
         assert simplificada.invoice_number == "FS-0012"
+
+    def test_campos_separados_por_varios_espacios_y_saltos_de_linea(self):
+        texto = (
+            "Factura nº:\n\n   F-77\nSub   total:   100,00\n"
+            "IVA (21%):\t\t21,00\nTotal:\n 121,00"
+        )
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == "F-77"
+        assert fields.base_amount == 100.0
+        assert fields.tax_amount == 21.0
+        assert fields.total_amount == 121.0
+
+
+@pytest.mark.parametrize("separador", ["\r\n", "\n\n", "\n \n", "   "])
+def test_el_iban_no_absorbe_la_palabra_que_le_sigue(separador):
+    """El patron del IBAN admite un solo espacio entre grupos: con las tiras de
+    espacios reducidas a uno, un salto CRLF o una linea en blanco dejaban de
+    separarlo de la linea siguiente y "Tipo" pasaba a ser el final del IBAN."""
+    texto = f"IBAN: ES91 2100 0418 4502 0005 1332{separador}Tipo de IVA: 21%"
+    assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
+
+
+def test_texto_hostil_no_dispara_el_coste_de_las_regex():
+    """Un fichero pequeno no puede ocupar el worker minutos en el motor de regex.
+
+    Antes del arreglo, la primera entrada costaba ~25 s (cubico en los espacios), la
+    segunda ~15 s y la tercera ~10 s (cuadraticos); el motor de `re` no atiende el
+    limite blando de Celery mientras casa.
+    """
+    import time
+
+    hostiles = [
+        "factura" + " " * 1500 + "!",
+        "IVA: " + "1" * 100_000 + "%",
+        "total" + " " * 30_000 + "!",
+    ]
+    parser = InvoiceParser()
+    inicio = time.perf_counter()
+    for texto in hostiles:
+        parser.parse(texto)
+    assert time.perf_counter() - inicio < 2.0

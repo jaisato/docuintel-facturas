@@ -9,8 +9,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from docuintel import __version__
 from docuintel.config import Settings, get_settings
@@ -42,6 +45,53 @@ def _key_matches(received: str, expected: str) -> bool:
     return any(matches)
 
 
+# Margen para las cabeceras y separadores multipart que rodean al fichero.
+MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+class BodySizeLimitMiddleware:
+    """Responde 413 en cuanto el cuerpo de la peticion pasa de `max_bytes`.
+
+    Starlette parsea el multipart entero antes de llamar al endpoint y vuelca el
+    fichero, sin limite de tamano, a un temporal en disco: el `file.read(max + 1)`
+    del endpoint solo acota lo que se carga en memoria, despues de haber recibido
+    y guardado todo. Un Content-Length mayor se rechaza sin leer el cuerpo; sin el
+    (chunked), se cuentan los bytes segun llegan y se corta al pasarse.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    def _too_large(self) -> str:
+        return f"Peticion de mas de {self.max_bytes} bytes"
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None and declared.isdigit() and int(declared) > self.max_bytes:
+            response = JSONResponse({"detail": self._too_large()}, status_code=413)
+            await response(scope, receive, send)
+            return
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    # FastAPI deja pasar las HTTPException de Starlette que surgen al
+                    # leer el cuerpo (otra excepcion la convertiria en un 400).
+                    raise StarletteHTTPException(413, self._too_large())
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
@@ -58,6 +108,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Extraccion automatica de datos de facturas (IDP) con validacion fiscal.",
         version=__version__,
         lifespan=lifespan,
+    )
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_bytes=settings.max_upload_mb * 1024 * 1024 + MULTIPART_OVERHEAD_BYTES,
     )
 
     def require_api_key(

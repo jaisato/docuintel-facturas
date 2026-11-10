@@ -65,20 +65,32 @@ def parse_date(text: str) -> str | None:
         r"\b(\d{1,2})\s+de\s+([a-zA-Z]+)\s+de\s+(\d{4})\b", text, flags=re.IGNORECASE
     )
     if match:
-        month = MONTHS_ES.get(match[2].lower())
-        if month:
-            return f"{int(match[3]):04d}-{month:02d}-{int(match[1]):02d}"
+        month_number = MONTHS_ES.get(match[2].lower())
+        if month_number:
+            return f"{int(match[3]):04d}-{month_number:02d}-{int(match[1]):02d}"
     return None
 
 
-AMOUNT = r"([\d.,]+)\s*(?:€|EUR)?"
+# Como mucho 30 caracteres: ningun importe real los pasa, y con `+` la comprobacion
+# NOT_PERCENT recorria de nuevo toda la tira de digitos en cada retroceso (coste
+# cuadratico con un texto como "IVA: 111...1%").
+AMOUNT = r"([\d.,]{1,30})\s*(?:€|EUR)?"
 # Un numero seguido de "%" es un tipo, no un importe ("Tipo de IVA: 21%"). La
 # comprobacion absorbe los digitos restantes para que el regex no retroceda a "2".
 NOT_PERCENT = r"(?![\d.,]*\s*%)"
+_WHITESPACE_RUN = re.compile(r"\s+")
 
 
 class InvoiceParser:
     def parse(self, text: str) -> InvoiceFields:
+        # Los patrones encadenan `\s*`, `[:\s]` y `\s*`: ante una tira larga de
+        # espacios que no acaba en un valor, el motor de regex prueba todas las
+        # formas de repartirla (coste cubico; 2.000 espacios tras "factura" eran un
+        # minuto de CPU sin posibilidad de interrumpirlo, y el fichero lo controla
+        # quien lo sube). Con cada tira reducida a un espacio los patrones casan
+        # igual y el coste es lineal.
+        original = text
+        text = _WHITESPACE_RUN.sub(" ", text)
         fields = InvoiceFields()
         fields.invoice_number = self._search(
             text,
@@ -118,8 +130,13 @@ class InvoiceParser:
         )
         fields.total_amount = parse_amount(total_raw) if total_raw else None
 
+        # El IBAN, en el texto original: su patron admite un solo espacio entre
+        # grupos (`\s?`), y con las tiras reducidas a uno un salto CRLF o una linea
+        # en blanco ya no lo separaban de la linea siguiente ("...1332" + "Tipo de
+        # IVA" daba un IBAN acabado en TIPO). Sus repeticiones estan acotadas, asi
+        # que su coste ya es lineal sin normalizar.
         iban_match = re.search(
-            r"\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){4,7}|[A-Z]{2}\d{22})\b", text.upper()
+            r"\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){4,7}|[A-Z]{2}\d{22})\b", original.upper()
         )
         if iban_match:
             fields.iban = re.sub(r"\s", "", iban_match[1])

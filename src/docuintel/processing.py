@@ -21,7 +21,10 @@ _KNOWN_ERRORS = {
     "UnidentifiedImageError": "Imagen ilegible o en un formato no reconocido",
     "DecompressionBombError": "Imagen demasiado grande",
     "SoftTimeLimitExceeded": "Tiempo de procesado agotado",
+    "TimeLimitExceeded": "Tiempo de procesado agotado",
+    "WorkerLostError": "El procesado se interrumpio de forma inesperada",
     "TesseractNotFoundError": "OCR no disponible en el servidor",
+    "PDFPopplerTimeoutError": "Tiempo de procesado agotado",
 }
 
 
@@ -86,6 +89,29 @@ def run_processing(document_id: str, file_path: str, settings: Settings, session
     # tarea se reentrega y el fichero tiene que seguir ahi.
     if settings.delete_uploads_after_processing:
         discard_upload(file_path)
+
+
+def mark_interrupted(
+    document_id: str, file_path: str, settings: Settings, session_factory, exc: BaseException
+) -> bool:
+    """Deja en "error" un documento cuyo procesado no llego a terminar.
+
+    Cubre lo que el `except` de run_processing no ve: el proceso hijo del worker
+    muere (OOM con un PDF o una imagen enormes, SIGKILL) o agota el limite duro de
+    Celery. Sin esto el documento se quedaba en "processing" para siempre y su
+    fichero en disco. Devuelve si cambio el estado.
+    """
+    with session_factory() as session:
+        doc = session.get(Document, document_id)
+        if doc is None or doc.status not in {"pending", "processing"}:
+            return False
+        logger.error("Procesado de %s interrumpido: %r", document_id, exc)
+        doc.status = "error"
+        doc.error = public_error(exc)
+        session.commit()
+    if settings.delete_uploads_after_processing:
+        discard_upload(file_path)
+    return True
 
 
 def enqueue(document_id: str, file_path: str, settings: Settings, session_factory) -> str:

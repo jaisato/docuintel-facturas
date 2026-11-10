@@ -94,8 +94,19 @@ Guía completa: [`deploy/DESPLIEGUE_NETCUP.md`](deploy/DESPLIEGUE_NETCUP.md). Re
 
 ## 🔐 Seguridad y robustez
 
-- Workers con `acks_late` + reintentos: un documento no se pierde si el worker cae.
-- Validación estricta de formato/tamaño antes de tocar disco; contenedores non-root.
+- Workers con `acks_late` + reintentos: un documento no se pierde si el worker cae. Si el proceso
+  que lo procesaba muere (OOM, SIGKILL) o agota el límite duro de Celery, la señal `task_failure`
+  lo deja en `error` en vez de en `processing` para siempre.
+- Validación estricta de formato/tamaño antes de tocar disco; contenedores non-root. El límite de
+  `DOCU_MAX_UPLOAD_MB` se aplica al cuerpo de la petición antes de parsear el multipart: un
+  `Content-Length` mayor es un 413 sin leer nada, y sin él (chunked) se corta al pasarse.
+- OCR acotado: los PDF escaneados se rasterizan página a página, en grises y con los dpi
+  rebajados para que ninguna página pase de 40 Mpx (un PDF de pocos KB puede declarar páginas
+  de 5 × 5 m). El tamaño de cada página se le pregunta a poppler (`pdfinfo`), que es quien la
+  rasteriza: pypdf no lee igual un PDF con claves repetidas. Se rasteriza el CropBox, lo que
+  muestra un visor, y una página que no cabe ni a 1 dpi se rechaza. Las imágenes solo se
+  decodifican como PNG, JPEG o TIFF, y pdftoppm y tesseract corren con timeout para que no
+  sigan vivos tras el límite de Celery.
 - Los ficheros nunca salen del VPS (requisito habitual de cumplimiento en banca/seguros).
 - Postgres con healthcheck como *gate* de arranque; backups de volúmenes documentados.
 
