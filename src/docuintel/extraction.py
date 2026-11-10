@@ -89,6 +89,7 @@ class InvoiceParser:
         # minuto de CPU sin posibilidad de interrumpirlo, y el fichero lo controla
         # quien lo sube). Con cada tira reducida a un espacio los patrones casan
         # igual y el coste es lineal.
+        original = text
         text = _WHITESPACE_RUN.sub(" ", text)
         fields = InvoiceFields()
         fields.invoice_number = self._search(
@@ -129,8 +130,13 @@ class InvoiceParser:
         )
         fields.total_amount = parse_amount(total_raw) if total_raw else None
 
+        # El IBAN, en el texto original: su patron admite un solo espacio entre
+        # grupos (`\s?`), y con las tiras reducidas a uno un salto CRLF o una linea
+        # en blanco ya no lo separaban de la linea siguiente ("...1332" + "Tipo de
+        # IVA" daba un IBAN acabado en TIPO). Sus repeticiones estan acotadas, asi
+        # que su coste ya es lineal sin normalizar.
         iban_match = re.search(
-            r"\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){4,7}|[A-Z]{2}\d{22})\b", text.upper()
+            r"\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){4,7}|[A-Z]{2}\d{22})\b", original.upper()
         )
         if iban_match:
             fields.iban = re.sub(r"\s", "", iban_match[1])

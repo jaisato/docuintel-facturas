@@ -1,3 +1,5 @@
+import pytest
+
 from docuintel.extraction import InvoiceParser, parse_amount, parse_date
 
 
@@ -99,6 +101,15 @@ class TestInvoiceParser:
         assert fields.base_amount == 100.0
         assert fields.tax_amount == 21.0
         assert fields.total_amount == 121.0
+
+
+@pytest.mark.parametrize("separador", ["\r\n", "\n\n", "\n \n", "   "])
+def test_el_iban_no_absorbe_la_palabra_que_le_sigue(separador):
+    """El patron del IBAN admite un solo espacio entre grupos: con las tiras de
+    espacios reducidas a uno, un salto CRLF o una linea en blanco dejaban de
+    separarlo de la linea siguiente y "Tipo" pasaba a ser el final del IBAN."""
+    texto = f"IBAN: ES91 2100 0418 4502 0005 1332{separador}Tipo de IVA: 21%"
+    assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
 
 
 def test_texto_hostil_no_dispara_el_coste_de_las_regex():
