@@ -69,32 +69,64 @@ def _pdf_text(content: bytes, max_pages: int = 50) -> str:
     return "\n\n".join(page.extract_text() or "" for page in pages)
 
 
+def _page_pixels(width_pt: float, height_pt: float, dpi: int) -> float:
+    return (abs(width_pt) / 72 * dpi) * (abs(height_pt) / 72 * dpi)
+
+
 def ocr_dpi(width_pt: float, height_pt: float) -> int:
     """Resolucion a la que rasterizar una pagina sin pasar de MAX_OCR_PAGE_PIXELS."""
-    pixels = (abs(width_pt) / 72 * OCR_DPI) * (abs(height_pt) / 72 * OCR_DPI)
+    pixels = _page_pixels(width_pt, height_pt, OCR_DPI)
     if pixels <= MAX_OCR_PAGE_PIXELS:
         return OCR_DPI
     return max(1, math.floor(OCR_DPI * math.sqrt(MAX_OCR_PAGE_PIXELS / pixels)))
 
 
+def _poppler_page_size(info: dict, number: int) -> tuple[float, float]:
+    """Ancho y alto en puntos de una pagina, de la salida de pdfinfo.
+
+    Con rango de paginas pdfinfo escribe una linea por pagina,
+    "Page    2 size:  14400 x 14400 pts", que pdf2image deja como clave y valor.
+    """
+    for key, value in info.items():
+        if key.split() == ["Page", str(number), "size"]:
+            parts = str(value).split()
+            if len(parts) >= 3 and parts[1] == "x":
+                return float(parts[0]), float(parts[2])
+    raise ValueError(f"pdfinfo no da el tamano de la pagina {number}")
+
+
 def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
     import pytesseract  # requiere tesseract-ocr + tesseract-ocr-spa
-    from pdf2image import convert_from_bytes  # requiere poppler-utils
-    from pypdf import PdfReader
+    from pdf2image import convert_from_bytes, pdfinfo_from_bytes  # requiere poppler-utils
+    from PIL import Image
 
-    reader = PdfReader(io.BytesIO(content))
+    last_page = max(1, max_pages)
+    # El tamano de cada pagina se le pregunta a poppler (pdfinfo), que es quien la
+    # rasteriza, y no a pypdf: no leen igual un PDF con claves repetidas, y la
+    # pagina que para pypdf era una A4 podia ser para pdftoppm de 150 x 150
+    # pulgadas (2.025 Mpx a 300 dpi y 3,9 GB de pico con un PDF de 357 bytes).
+    # pdfinfo da el CropBox, asi que se rasteriza ese mismo recuadro (use_cropbox).
+    info = pdfinfo_from_bytes(
+        content, first_page=1, last_page=last_page, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
+    )
     texts: list[str] = []
     # Pagina a pagina y en escala de grises (Tesseract binariza igualmente): en
     # memoria solo hay una pagina, no las max_pages en RGB a la vez.
-    for number, page in enumerate(islice(reader.pages, max(1, max_pages)), start=1):
-        unit = float(page.user_unit or 1)
-        dpi = ocr_dpi(float(page.mediabox.width) * unit, float(page.mediabox.height) * unit)
+    for number in range(1, min(last_page, info["Pages"]) + 1):
+        width_pt, height_pt = _poppler_page_size(info, number)
+        dpi = ocr_dpi(width_pt, height_pt)
+        if not _page_pixels(width_pt, height_pt, dpi) <= MAX_OCR_PAGE_PIXELS:
+            # Ni a 1 dpi cabe (mas de 160 m de lado): se rechaza en vez de rasterizarla.
+            raise Image.DecompressionBombError(
+                f"Pagina {number} de {width_pt:g} x {height_pt:g} puntos: demasiado grande"
+            )
         images = convert_from_bytes(
             content,
             dpi=dpi,
             first_page=number,
             last_page=number,
             grayscale=True,
+            use_cropbox=True,
             timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS,
         )
         texts.extend(
