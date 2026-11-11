@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 
+from docuintel.validators import IBAN_LENGTHS
+
 MONTHS_ES = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
     "julio": 7, "agosto": 8, "septiembre": 9, "octubre": 10,
@@ -81,6 +83,20 @@ NOT_PERCENT = r"(?![\d.,]*\s*%)"
 _WHITESPACE_RUN = re.compile(r"\s+")
 
 
+def _trim_iban(iban: str) -> str:
+    """El IBAN sin lo que su patron se lleva de mas, si su pais tiene longitud fija.
+
+    El patron admite de cuatro a siete grupos de cuatro caracteres con un espacio o
+    un salto de linea entre ellos, asi que tambien casa con lo que sigue al IBAN si
+    son cuatro u ocho letras o digitos: "...0005 1332" y, en la linea siguiente,
+    "Tipo de IVA" daban un IBAN acabado en TIPO, que no valida. Un IBAN espanol
+    tiene 24 caracteres: lo que pase de ahi no es suyo. De un pais cuya longitud no
+    se conoce no se quita nada.
+    """
+    length = IBAN_LENGTHS.get(iban[:2])
+    return iban[:length] if length and len(iban) > length else iban
+
+
 class InvoiceParser:
     def parse(self, text: str) -> InvoiceFields:
         # Los patrones encadenan `\s*`, `[:\s]` y `\s*`: ante una tira larga de
@@ -139,7 +155,7 @@ class InvoiceParser:
             r"\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){4,7}|[A-Z]{2}\d{22})\b", original.upper()
         )
         if iban_match:
-            fields.iban = re.sub(r"\s", "", iban_match[1])
+            fields.iban = _trim_iban(re.sub(r"\s", "", iban_match[1]))
         return fields
 
     @staticmethod
