@@ -71,6 +71,7 @@ Sin Docker (modo síncrono + SQLite): `make install && make run`.
 | `DOCU_SYNC_PROCESSING` | `false` | `true` = procesa en el request (dev/tests) |
 | `DOCU_CELERY_BROKER_URL` | `redis://redis:6379/0` | Broker Celery |
 | `DOCU_OCR_LANGUAGE` | `spa` | Idioma Tesseract |
+| `OMP_THREAD_LIMIT` | `1` | Hilos de cada proceso de Tesseract. Con más, y la CPU acotada o repartida entre workers, los hilos se estorban y el OCR se alarga hasta agotar su plazo. Los dos compose la pasan a `api` y `worker` si está en el entorno o en `.env` |
 | `DOCU_MAX_UPLOAD_MB` | `15` | Límite de subida |
 | `DOCU_MAX_PDF_PAGES` | `50` | Páginas máximas de las que se extrae texto de un PDF |
 | `DOCU_DELETE_UPLOADS_AFTER_PROCESSING` | `true` | Borra el fichero subido al terminar el procesado (datos personales) |

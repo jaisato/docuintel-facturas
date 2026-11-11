@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import math
+import os
 from itertools import islice
 from pathlib import Path
 
@@ -35,6 +36,12 @@ MAX_OCR_PAGE_PIXELS = 40_000_000
 # matan al agotarlo. El limite blando de Celery interrumpe Python, pero no al
 # subproceso, que seguia consumiendo CPU despues de que la tarea terminara.
 OCR_SUBPROCESS_TIMEOUT_SECONDS = 120
+# Hilos de OpenMP de cada proceso de tesseract: uno. Con mas, y la CPU acotada o
+# repartida (un contenedor con limite de CPU, varios workers a la vez), los hilos
+# se estorban entre si: una pagina trivial paso de 1,6 s a mas de 120 s, el plazo
+# de arriba. OMP_THREAD_LIMIT en el entorno lo cambia.
+TESSERACT_THREADS_ENV = "OMP_THREAD_LIMIT"
+DEFAULT_TESSERACT_THREADS = "1"
 
 
 def extract_text(
@@ -95,8 +102,21 @@ def _poppler_page_size(info: dict, number: int) -> tuple[float, float]:
     raise ValueError(f"pdfinfo no da el tamano de la pagina {number}")
 
 
-def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
+def _tesseract(image, language: str) -> str:
+    """Texto de una imagen con tesseract, con sus hilos y su plazo acotados."""
     import pytesseract  # requiere tesseract-ocr + tesseract-ocr-spa
+
+    # pytesseract lanza tesseract con el entorno de este proceso (api o worker): el
+    # limite de hilos se deja ahi, salvo que el entorno ya traiga uno. Uno vacio
+    # cuenta como no definido: OpenMP lo ignoraria y volveria a todos los nucleos.
+    if not os.environ.get(TESSERACT_THREADS_ENV):
+        os.environ[TESSERACT_THREADS_ENV] = DEFAULT_TESSERACT_THREADS
+    return pytesseract.image_to_string(
+        image, lang=language, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
+    )
+
+
+def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
     from pdf2image import convert_from_bytes, pdfinfo_from_bytes  # requiere poppler-utils
     from PIL import Image
 
@@ -129,17 +149,11 @@ def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
             use_cropbox=True,
             timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS,
         )
-        texts.extend(
-            pytesseract.image_to_string(
-                image, lang=language, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
-            )
-            for image in images
-        )
+        texts.extend(_tesseract(image, language) for image in images)
     return "\n\n".join(texts)
 
 
 def _ocr_image(content: bytes, language: str) -> str:
-    import pytesseract
     from PIL import Image
 
     image = Image.open(io.BytesIO(content), formats=IMAGE_FORMATS)
@@ -149,6 +163,4 @@ def _ocr_image(content: bytes, language: str) -> str:
         raise Image.DecompressionBombError(
             f"Imagen de {image.width}x{image.height} pixeles: demasiado grande"
         )
-    return pytesseract.image_to_string(
-        image, lang=language, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
-    )
+    return _tesseract(image, language)

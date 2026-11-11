@@ -13,6 +13,10 @@ services:
       DOCU_SYNC_PROCESSING: "false"
       DOCU_CELERY_BROKER_URL: redis://redis:6379/0
       DOCU_CELERY_RESULT_BACKEND: redis://redis:6379/1
+      # Hilos de cada proceso de tesseract (1 si no se define). Va sin valor: Compose
+      # pasa el del entorno o el del .env si existe y, si no, la variable no llega al
+      # contenedor y manda el valor por defecto del codigo (docuintel/ocr.py).
+      OMP_THREAD_LIMIT:
     volumes:
       - uploads:/data/uploads
     depends_on:
