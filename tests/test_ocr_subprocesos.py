@@ -1,12 +1,14 @@
 """El OCR contra procesos de verdad: lo falso es el ejecutable, no la libreria.
 
 Los tests de test_pipeline.py sustituyen pytesseract y pdf2image enteros, asi que no
-ven lo que le llega al subproceso (su entorno, su plazo). Aqui pytesseract es el de
-verdad y `tesseract` es un script de sh que deja escrito lo que recibe.
+ven lo que le llega al subproceso (su entorno, su plazo). Aqui pytesseract y pdf2image
+son los de verdad, y `tesseract`, `pdfinfo` y `pdftoppm` son scripts de sh que dejan
+escrito lo que reciben o tardan lo que se les diga.
 """
 
 import io
 import os
+import time
 
 import pytest
 
@@ -44,6 +46,33 @@ def tesseract_de_mentira(tmp_path, monkeypatch):
     return instalar
 
 
+# Lo que escriben los de verdad para un PDF de una pagina A4: pdfinfo con rango de
+# paginas, y pdftoppm un PGM (aqui de 1 x 1) por su salida estandar.
+PDFINFO = r"""printf 'Pages:          1\nPage    1 size:  595 x 842 pts (A4)\n'""" + "\n"
+PDFTOPPM = r"""printf 'P5\n1 1\n255\n\001'""" + "\n"
+ANOTAR = 'echo "$*" >> "$0.log"\n'
+
+
+@pytest.fixture
+def poppler_de_mentira(tmp_path, monkeypatch):
+    """Pone por delante en el PATH un pdfinfo y un pdftoppm de sh que anotan sus argumentos.
+
+    Devuelve una funcion para instalarlos (con otro cuerpo, si se quiere) y otra que
+    dice con que argumentos se llamo a cada uno.
+    """
+
+    def instalar(pdfinfo: str = PDFINFO, pdftoppm: str = PDFTOPPM) -> None:
+        _ejecutable(tmp_path, "pdfinfo", ANOTAR + pdfinfo)
+        _ejecutable(tmp_path, "pdftoppm", ANOTAR + pdftoppm)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    def llamadas(nombre: str) -> list[str]:
+        registro = tmp_path / f"{nombre}.log"
+        return registro.read_text(encoding="utf-8").splitlines() if registro.exists() else []
+
+    return instalar, llamadas
+
+
 @pytest.mark.parametrize(
     ("en_el_entorno", "esperado"),
     [(None, "1"), ("", "1"), ("4", "4")],
@@ -68,3 +97,55 @@ def test_tesseract_arranca_con_el_limite_de_hilos(
     tesseract_de_mentira('printf "hilos=%s" "$OMP_THREAD_LIMIT" > "$2.txt"\n')
 
     assert ocr.extract_text("escaneo.png", _imagen()) == f"hilos={esperado}"
+
+
+def test_el_ocr_de_pdf_no_llama_a_poppler_sin_plazo(
+    poppler_de_mentira, tesseract_de_mentira, monkeypatch
+):
+    """Cada llamada a poppler lleva su plazo: no hay ninguna que pueda quedarse colgada.
+
+    convert_from_bytes de pdf2image ejecutaba por su cuenta, sin plazo, un `pdfinfo`
+    sin rango de paginas y un `pdftoppm -v`. Aqui esas dos llamadas tardarian 6 s
+    cada una, el doble del plazo; las que si se hacen responden al momento.
+    """
+    from docuintel import ocr
+
+    instalar, llamadas = poppler_de_mentira
+    instalar(
+        pdfinfo='case " $* " in *" -l "*) ;; *) sleep 6 ;; esac\n' + PDFINFO,
+        pdftoppm='case " $* " in *" -v "*) sleep 6 ;; esac\n' + PDFTOPPM,
+    )
+    tesseract_de_mentira('printf "texto de la pagina" > "$2.txt"\n')
+    monkeypatch.setattr(ocr, "OCR_SUBPROCESS_TIMEOUT_SECONDS", 3)
+
+    inicio = time.monotonic()
+    assert ocr._ocr_pdf(b"%PDF-1.4 de mentira", "spa", 1) == "texto de la pagina"
+    assert time.monotonic() - inicio < 5
+
+    (a_pdfinfo,) = llamadas("pdfinfo")
+    (a_pdftoppm,) = llamadas("pdftoppm")
+    assert a_pdfinfo.endswith(".pdf -f 1 -l 1")
+    assert a_pdftoppm.startswith("-r 300 -gray -cropbox -f 1 -l 1 ")
+    # Los dos leen el mismo temporal
+    assert a_pdftoppm.split()[-1] == a_pdfinfo.split()[0]
+
+
+@pytest.mark.parametrize("colgado", ["pdfinfo", "pdftoppm"])
+def test_un_poppler_colgado_se_mata_al_agotar_el_plazo(
+    poppler_de_mentira, tesseract_de_mentira, monkeypatch, colgado
+):
+    from pdf2image.exceptions import PDFPopplerTimeoutError
+
+    from docuintel import ocr
+    from docuintel.processing import public_error
+
+    instalar, _ = poppler_de_mentira
+    instalar(**{colgado: "exec sleep 6\n"})
+    tesseract_de_mentira('printf "texto" > "$2.txt"\n')
+    monkeypatch.setattr(ocr, "OCR_SUBPROCESS_TIMEOUT_SECONDS", 0.5)
+
+    inicio = time.monotonic()
+    with pytest.raises(PDFPopplerTimeoutError) as info:
+        ocr._ocr_pdf(b"%PDF-1.4 de mentira", "spa", 1)
+    assert time.monotonic() - inicio < 5
+    assert public_error(info.value) == "Tiempo de procesado agotado"

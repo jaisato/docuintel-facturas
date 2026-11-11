@@ -3,7 +3,7 @@
 Estrategia:
   1. `.txt`             -> decodificacion directa (util para demos y tests).
   2. `.pdf` con texto   -> pypdf (rapido, sin OCR).
-  3. `.pdf` escaneado   -> pdf2image + Tesseract (lazy import; requiere binarios).
+  3. `.pdf` escaneado   -> poppler (pdfinfo, pdftoppm) + Tesseract (requiere binarios).
   4. `.png/.jpg/.tiff`  -> Tesseract.
 """
 
@@ -12,6 +12,8 @@ from __future__ import annotations
 import io
 import math
 import os
+import subprocess
+import tempfile
 from itertools import islice
 from pathlib import Path
 
@@ -32,8 +34,8 @@ OCR_DPI = 300
 # declarar paginas de 5 x 5 m (200 pulgadas, el maximo del formato): a 300 dpi,
 # 3.600 Mpx que pdftoppm intentaria reservar. Esas paginas se rasterizan a menos dpi.
 MAX_OCR_PAGE_PIXELS = 40_000_000
-# pdftoppm y tesseract son subprocesos: con timeout, pdf2image y pytesseract los
-# matan al agotarlo. El limite blando de Celery interrumpe Python, pero no al
+# pdfinfo, pdftoppm y tesseract son subprocesos y todos corren con este plazo: al
+# agotarlo se les mata. El limite blando de Celery interrumpe Python, pero no al
 # subproceso, que seguia consumiendo CPU despues de que la tarea terminara.
 OCR_SUBPROCESS_TIMEOUT_SECONDS = 120
 # Hilos de OpenMP de cada proceso de tesseract: uno. Con mas, y la CPU acotada o
@@ -116,40 +118,64 @@ def _tesseract(image, language: str) -> str:
     )
 
 
+def _rasterize_page(pdf_path: str, number: int, dpi: int):
+    """Una pagina del PDF como imagen en grises; None si pdftoppm no escribe nada.
+
+    pdftoppm se llama directamente, con plazo. convert_from_bytes de pdf2image
+    ejecutaba antes, por su cuenta y sin plazo, un `pdfinfo` y un `pdftoppm -v`: si
+    un PDF los dejaba colgados, el limite blando de Celery interrumpia Python y el
+    proceso seguia vivo. `-cropbox`: el mismo recuadro que mide pdfinfo.
+    """
+    from PIL import Image
+
+    command = ["pdftoppm", "-r", str(dpi), "-gray", "-cropbox"]
+    command += ["-f", str(number), "-l", str(number), pdf_path]
+    try:
+        # Sin fichero de salida pdftoppm escribe el PGM en su salida estandar; al
+        # agotar el plazo, subprocess.run mata el proceso antes de lanzar la excepcion.
+        result = subprocess.run(
+            command, capture_output=True, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired as exc:
+        from pdf2image.exceptions import PDFPopplerTimeoutError
+
+        raise PDFPopplerTimeoutError("Run poppler timeout.") from exc
+    if not result.stdout:
+        return None
+    return Image.open(io.BytesIO(result.stdout))
+
+
 def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
-    from pdf2image import convert_from_bytes, pdfinfo_from_bytes  # requiere poppler-utils
+    from pdf2image import pdfinfo_from_path  # requiere poppler-utils
     from PIL import Image
 
     last_page = max(1, max_pages)
-    # El tamano de cada pagina se le pregunta a poppler (pdfinfo), que es quien la
-    # rasteriza, y no a pypdf: no leen igual un PDF con claves repetidas, y la
-    # pagina que para pypdf era una A4 podia ser para pdftoppm de 150 x 150
-    # pulgadas (2.025 Mpx a 300 dpi y 3,9 GB de pico con un PDF de 357 bytes).
-    # pdfinfo da el CropBox, asi que se rasteriza ese mismo recuadro (use_cropbox).
-    info = pdfinfo_from_bytes(
-        content, first_page=1, last_page=last_page, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
-    )
     texts: list[str] = []
-    # Pagina a pagina y en escala de grises (Tesseract binariza igualmente): en
-    # memoria solo hay una pagina, no las max_pages en RGB a la vez.
-    for number in range(1, min(last_page, info["Pages"]) + 1):
-        width_pt, height_pt = _poppler_page_size(info, number)
-        dpi = ocr_dpi(width_pt, height_pt)
-        if not _page_pixels(width_pt, height_pt, dpi) <= MAX_OCR_PAGE_PIXELS:
-            # Ni a 1 dpi cabe (mas de 160 m de lado): se rechaza en vez de rasterizarla.
-            raise Image.DecompressionBombError(
-                f"Pagina {number} de {width_pt:g} x {height_pt:g} puntos: demasiado grande"
-            )
-        images = convert_from_bytes(
-            content,
-            dpi=dpi,
-            first_page=number,
-            last_page=number,
-            grayscale=True,
-            use_cropbox=True,
-            timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS,
+    # Un unico temporal para pdfinfo y para el pdftoppm de cada pagina.
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf_path = os.path.join(tmp, "documento.pdf")
+        Path(pdf_path).write_bytes(content)
+        # El tamano de cada pagina se le pregunta a poppler (pdfinfo), que es quien la
+        # rasteriza, y no a pypdf: no leen igual un PDF con claves repetidas, y la
+        # pagina que para pypdf era una A4 podia ser para pdftoppm de 150 x 150
+        # pulgadas (2.025 Mpx a 300 dpi y 3,9 GB de pico con un PDF de 357 bytes).
+        # pdfinfo da el CropBox, asi que se rasteriza ese mismo recuadro.
+        info = pdfinfo_from_path(
+            pdf_path, first_page=1, last_page=last_page, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
         )
-        texts.extend(_tesseract(image, language) for image in images)
+        # Pagina a pagina y en escala de grises (Tesseract binariza igualmente): en
+        # memoria solo hay una pagina, no las max_pages en RGB a la vez.
+        for number in range(1, min(last_page, info["Pages"]) + 1):
+            width_pt, height_pt = _poppler_page_size(info, number)
+            dpi = ocr_dpi(width_pt, height_pt)
+            if not _page_pixels(width_pt, height_pt, dpi) <= MAX_OCR_PAGE_PIXELS:
+                # Ni a 1 dpi cabe (mas de 160 m de lado): se rechaza en vez de rasterizarla.
+                raise Image.DecompressionBombError(
+                    f"Pagina {number} de {width_pt:g} x {height_pt:g} puntos: demasiado grande"
+                )
+            image = _rasterize_page(pdf_path, number, dpi)
+            if image is not None:
+                texts.append(_tesseract(image, language))
     return "\n\n".join(texts)
 
 
