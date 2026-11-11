@@ -149,3 +149,31 @@ def test_un_poppler_colgado_se_mata_al_agotar_el_plazo(
         ocr._ocr_pdf(b"%PDF-1.4 de mentira", "spa", 1)
     assert time.monotonic() - inicio < 5
     assert public_error(info.value) == "Tiempo de procesado agotado"
+
+
+def test_un_tesseract_que_agota_el_plazo_deja_el_documento_en_tiempo_agotado(
+    client, tesseract_de_mentira, monkeypatch
+):
+    """pytesseract mata a tesseract al agotar el plazo, pero lo cuenta con un RuntimeError
+    generico: el documento salia con «Error interno» en vez de con el motivo."""
+    from docuintel import ocr
+
+    tesseract_de_mentira("exec sleep 6\n")
+    monkeypatch.setattr(ocr, "OCR_SUBPROCESS_TIMEOUT_SECONDS", 0.5)
+
+    inicio = time.monotonic()
+    subida = client.post("/documents", files={"file": ("escaneo.png", _imagen(), "image/png")})
+    assert time.monotonic() - inicio < 5
+    documento = client.get(f"/documents/{subida.json()['document_id']}").json()
+    assert (documento["status"], documento["error"]) == ("error", "Tiempo de procesado agotado")
+
+
+def test_un_tesseract_que_falla_no_se_confunde_con_un_plazo_agotado(tesseract_de_mentira):
+    from docuintel import ocr
+    from docuintel.processing import public_error
+
+    tesseract_de_mentira('echo "Error opening data file: timeout.traineddata" >&2\nexit 1\n')
+    with pytest.raises(RuntimeError) as info:
+        ocr.extract_text("escaneo.png", _imagen())
+    assert not isinstance(info.value, ocr.TesseractTimeoutError)
+    assert public_error(info.value) == "Error interno procesando el documento"

@@ -22,6 +22,10 @@ class UnsupportedFormatError(ValueError):
     pass
 
 
+class TesseractTimeoutError(RuntimeError):
+    """tesseract no termino en OCR_SUBPROCESS_TIMEOUT_SECONDS y se le ha matado."""
+
+
 SUPPORTED_EXTENSIONS = {".txt", ".pdf", ".png", ".jpg", ".jpeg", ".tiff"}
 # Decodificadores de Pillow que se aceptan para las imagenes subidas: los de las
 # extensiones soportadas. Sin la lista, Image.open probaba todos los que trae
@@ -113,9 +117,20 @@ def _tesseract(image, language: str) -> str:
     # cuenta como no definido: OpenMP lo ignoraria y volveria a todos los nucleos.
     if not os.environ.get(TESSERACT_THREADS_ENV):
         os.environ[TESSERACT_THREADS_ENV] = DEFAULT_TESSERACT_THREADS
-    return pytesseract.image_to_string(
-        image, lang=language, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
-    )
+    try:
+        return pytesseract.image_to_string(
+            image, lang=language, timeout=OCR_SUBPROCESS_TIMEOUT_SECONDS
+        )
+    except RuntimeError as exc:
+        # pytesseract mata el proceso al agotar el plazo, pero lo cuenta con un
+        # RuntimeError generico ("Tesseract process timeout") que public_error no
+        # distingue de un fallo cualquiera: el documento salia con «Error interno».
+        # Un tesseract que termina con error es TesseractError, una subclase.
+        if type(exc) is RuntimeError and "timeout" in str(exc).lower():
+            raise TesseractTimeoutError(
+                f"tesseract no termino en {OCR_SUBPROCESS_TIMEOUT_SECONDS} s"
+            ) from exc
+        raise
 
 
 def _rasterize_page(pdf_path: str, number: int, dpi: int):
