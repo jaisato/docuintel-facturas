@@ -14,6 +14,16 @@ def test_factura_valida_alta_confianza(sample_invoice_text):
     assert result["needs_review"] is False
 
 
+def test_factura_con_el_iban_de_otro_pais(sample_invoice_text):
+    """Un IBAN aleman tiene 22 caracteres: salia cortado a 20 y como no valido."""
+    espanol, aleman = "ES91 2100 0418 4502 0005 1332", "DE89 3704 0044 0532 0130 00"
+    assert espanol in sample_invoice_text
+    factura = sample_invoice_text.replace(espanol, aleman)
+    result = process_document("factura.txt", factura.encode("utf-8"))
+    assert result["fields"]["iban"] == "DE89370400440532013000"
+    assert result["validation"]["iban_valid"] is True
+
+
 def test_importes_incoherentes_bajan_confianza(sample_invoice_text):
     manipulada = sample_invoice_text.replace("TOTAL FACTURA: 6.050,00", "TOTAL FACTURA: 9.999,00")
     result = process_document("factura.txt", manipulada.encode("utf-8"))

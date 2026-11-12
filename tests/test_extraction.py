@@ -1,6 +1,7 @@
 import pytest
 
 from docuintel.extraction import InvoiceParser, parse_amount, parse_date
+from docuintel.validators import IBAN_LENGTHS, validate_iban
 
 
 class TestParseAmount:
@@ -137,9 +138,95 @@ def test_un_iban_con_una_errata_sale_como_esta_impreso():
 
 
 def test_un_iban_de_un_pais_sin_longitud_conocida_no_se_recorta():
-    # Polonia: 28 caracteres, mas que los 24 de uno espanol
-    texto = "IBAN: PL61 1090 1014 0000 0712 1981 2874\n\nGracias por su confianza"
-    assert InvoiceParser().parse(texto).iban == "PL61109010140000071219812874"
+    # Marruecos: 28 caracteres, mas que los 24 de uno espanol, y sin ficha en el
+    # registro de IBAN (Polonia, el ejemplo anterior, ya esta en la tabla)
+    texto = "IBAN: MA64 0115 1900 0001 2050 0053 4921\n\nGracias por su confianza"
+    assert InvoiceParser().parse(texto).iban == "MA64011519000001205000534921"
+
+
+def _iban_de(pais: str) -> str:
+    """Un IBAN de ese pais: la longitud del registro y los digitos de control que tocan."""
+    bban = ("1234567890" * 3)[: IBAN_LENGTHS[pais] - 4]
+    numerico = "".join(str(int(caracter, 36)) for caracter in bban + pais + "00")
+    return f"{pais}{98 - int(numerico) % 97:02d}{bban}"
+
+
+def _en_grupos(iban: str) -> str:
+    return " ".join(iban[i : i + 4] for i in range(0, len(iban), 4))
+
+
+@pytest.mark.parametrize("en_grupos", [True, False], ids=["en-grupos", "seguido"])
+@pytest.mark.parametrize("pais", sorted(IBAN_LENGTHS))
+def test_el_iban_de_cada_pais_del_registro_sale_entero_y_sin_lo_que_le_sigue(pais, en_grupos):
+    """El patron solo casaba con 20, 24, 28 o 32 caracteres: un IBAN aleman (22) salia
+    cortado a 20 o no salia, uno holandes (18) nunca, y uno austriaco (20) se llevaba
+    la palabra siguiente porque el validador no sabia su longitud. Tras el IBAN va
+    aqui lo que cabria en su ultimo grupo, o en uno de mas: de una a cuatro letras."""
+    iban = _iban_de(pais)
+    impreso = _en_grupos(iban) if en_grupos else iban
+    for tras_el_iban in ["\nTipo de IVA: 21%", "\nBIC: CAIXESBBXXX", " de 30 dias", "\nA 30 dias"]:
+        extraido = InvoiceParser().parse(f"IBAN: {impreso}{tras_el_iban}").iban
+        assert extraido == iban, tras_el_iban
+        assert validate_iban(extraido)
+
+
+@pytest.mark.parametrize(
+    ("impreso", "iban"),
+    [
+        ("DE89 3704 0044 0532 0130 00", "DE89370400440532013000"),  # ultimo grupo de dos
+        ("FR14 2004 1010 0505 0001 3M02 606", "FR1420041010050500013M02606"),  # de tres
+        ("PT50 0002 0123 1234 5678 9015 4", "PT50000201231234567890154"),  # de uno
+        ("NL91ABNA0417164300", "NL91ABNA0417164300"),  # 18 caracteres, seguidos
+        ("gb29 nwbk 6016 1331 9268 19", "GB29NWBK60161331926819"),  # en minusculas
+        ("IT60 X054 2811 1010 0000 0123\n456", "IT60X0542811101000000123456"),  # en dos lineas
+    ],
+)
+def test_el_iban_de_otro_pais_se_reconoce_con_el_ultimo_grupo_mas_corto(impreso, iban):
+    texto = f"Transferencia a: {impreso}\nBIC: ABCDEFGH\nTotal: 121,00"
+    assert InvoiceParser().parse(texto).iban == iban
+
+
+def test_un_iban_de_otro_pais_con_una_errata_sale_como_esta_impreso():
+    """Tampoco aqui lo arregla el parser: que no cuadra lo dice el modulo 97."""
+    texto = "IBAN: DE89 3704 0044 0532 0130 01\nTipo de IVA: 21%"
+    iban = InvoiceParser().parse(texto).iban
+    assert iban == "DE89370400440532013001"
+    assert not validate_iban(iban)
+
+
+@pytest.mark.parametrize(
+    ("impreso", "iban"),
+    [
+        ("ES91 2100 0418 4502 0005 13321234", "ES9121000418450200051332"),
+        ("AT61 1904 3002 3457 32011234", "AT611904300234573201"),  # Austria no se recortaba
+    ],
+)
+def test_lo_que_va_pegado_al_final_del_iban_se_recorta_a_la_longitud_de_su_pais(impreso, iban):
+    """Sin un espacio detras el IBAN no acaba donde dice la tabla y lo recoge el patron
+    generico, que se lleva un grupo de mas."""
+    assert InvoiceParser().parse(f"IBAN: {impreso}\nTotal: 121,00").iban == iban
+
+
+@pytest.mark.parametrize(
+    "codigo",
+    [
+        "Incassant ID: NL89ZZZ011234567890",  # 19 caracteres: uno mas que un IBAN holandes
+        "Creditor ID: BE68ZZZ0123456789",  # 17: uno mas que uno belga
+    ],
+)
+def test_el_principio_de_un_codigo_mas_largo_no_es_un_iban(codigo):
+    """El identificador de acreedor de un recibo domiciliado empieza como un IBAN de su
+    pais. El IBAN tiene que acabar donde dice su longitud: si el codigo sigue, no lo es."""
+    texto = f"{codigo}\nIBAN: ES91 2100 0418 4502 0005 1332\nTotal: 121,00"
+    assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
+
+
+def test_un_codigo_y_la_palabra_de_debajo_no_suman_un_iban():
+    """Un NIF-IVA belga son doce caracteres, y con las cuatro letras de la palabra
+    siguiente suma los 16 de un IBAN belga. En grupos, todos los grupos van separados;
+    seguido, ninguno: doce caracteres juntos y cuatro aparte no son ni lo uno ni lo otro."""
+    texto = "NIF-IVA: BE0373677674\nIBAN: ES91 2100 0418 4502 0005 1332\nTotal: 121,00"
+    assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
 
 
 def test_texto_hostil_no_dispara_el_coste_de_las_regex():

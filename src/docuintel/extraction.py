@@ -83,15 +83,50 @@ NOT_PERCENT = r"(?![\d.,]*\s*%)"
 _WHITESPACE_RUN = re.compile(r"\s+")
 
 
-def _trim_iban(iban: str) -> str:
-    """El IBAN sin lo que su patron se lleva de mas, si su pais tiene longitud fija.
+def _iban_pattern() -> re.Pattern[str]:
+    """El patron con el que se busca el IBAN, a partir de la tabla de longitudes.
 
-    El patron admite de cuatro a siete grupos de cuatro caracteres con un espacio o
-    un salto de linea entre ellos, asi que tambien casa con lo que sigue al IBAN si
-    son cuatro u ocho letras o digitos: "...0005 1332" y, en la linea siguiente,
-    "Tipo de IVA" daban un IBAN acabado en TIPO, que no valida. Un IBAN espanol
-    tiene 24 caracteres: lo que pase de ahi no es suyo. De un pais cuya longitud no
-    se conoce no se quita nada.
+    De un pais del registro se sabe cuanto mide su IBAN, y se busca justo eso, impreso
+    de una de las dos maneras normales: seguido, o en grupos de cuatro con un espacio
+    (o un salto de linea, si esta partido en dos) delante de cada uno y, cuando la
+    longitud no es multiplo de cuatro, con el ultimo grupo mas corto: los 22 de
+    "DE89 3704 0044 0532 0130 00". Ahi tiene que acabar. Lo que venga despues no es
+    suyo, aunque sean cuatro letras tras un salto de linea ("...1332" y, debajo, "Tipo
+    de IVA" daban un IBAN acabado en TIPO), y el principio de un codigo mas largo, como
+    el identificador de acreedor de un recibo domiciliado, no es un IBAN.
+
+    Detras va el patron generico, el que habia: de cuatro a siete grupos de cuatro,
+    cada uno con espacio delante o sin el, o 24 caracteres seguidos. Con el se quedan
+    los paises que no estan en la tabla y el IBAN de uno del registro que no esta
+    impreso de esas dos maneras, que sale como salia.
+    """
+    countries: dict[int, list[str]] = {}
+    for country, length in IBAN_LENGTHS.items():
+        countries.setdefault(length, []).append(country)
+    exact = []
+    for length in sorted(countries):
+        groups, rest = divmod(length - 4, 4)
+        last_group = rf"\s[A-Z0-9]{{{rest}}}" if rest else ""
+        in_groups = rf"(?:\s[A-Z0-9]{{4}}){{{groups}}}{last_group}"
+        codes = "|".join(sorted(countries[length]))
+        exact.append(rf"(?:{codes})\d{{2}}(?:{in_groups}|[A-Z0-9]{{{length - 4}}})")
+    generic = r"[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){4,7}|[A-Z]{2}\d{22}"
+    # Todas las ramas empiezan por dos letras y dos digitos: mirarlo antes ahorra probar
+    # los 89 codigos de pais en cada palabra del texto, que triplicaba el coste.
+    return re.compile(rf"\b(?=[A-Z]{{2}}\d{{2}})({'|'.join(exact)}|{generic})\b")
+
+
+_IBAN = _iban_pattern()
+
+
+def _trim_iban(iban: str) -> str:
+    """El IBAN sin lo que el patron generico se lleva de mas, si su pais esta en la tabla.
+
+    El patron generico tambien casa con lo que sigue al IBAN si son cuatro u ocho
+    letras o digitos. A un IBAN del registro ya solo le pasa cuando eso va pegado a su
+    ultimo caracter ("...0005 13321234"), porque entonces no acaba donde dice la tabla
+    y lo recoge el generico: lo que pase de la longitud de su pais no es suyo. De un
+    pais cuya longitud no se conoce no se quita nada.
     """
     length = IBAN_LENGTHS.get(iban[:2])
     return iban[:length] if length and len(iban) > length else iban
@@ -151,9 +186,7 @@ class InvoiceParser:
         # en blanco ya no lo separaban de la linea siguiente ("...1332" + "Tipo de
         # IVA" daba un IBAN acabado en TIPO). Sus repeticiones estan acotadas, asi
         # que su coste ya es lineal sin normalizar.
-        iban_match = re.search(
-            r"\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){4,7}|[A-Z]{2}\d{22})\b", original.upper()
-        )
+        iban_match = _IBAN.search(original.upper())
         if iban_match:
             fields.iban = _trim_iban(re.sub(r"\s", "", iban_match[1]))
         return fields
