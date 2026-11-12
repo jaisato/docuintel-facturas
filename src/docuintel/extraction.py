@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 
-from docuintel.validators import IBAN_LENGTHS
+from docuintel.validators import IBAN_LENGTHS, validate_iban
 
 MONTHS_ES = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
@@ -132,6 +132,41 @@ def _trim_iban(iban: str) -> str:
     return iban[:length] if length and len(iban) > length else iban
 
 
+# Candidatos a IBAN que se miran en un texto. Una factura trae un punado; un fichero
+# hecho a proposito puede traer cientos de miles que no validan, y cada uno cuesta una
+# vuelta del patron y un modulo 97 (1,4 s por MB sin este tope; con el, milisegundos).
+MAX_IBAN_CANDIDATES = 1000
+
+
+def _find_iban(text: str) -> str | None:
+    """El IBAN del texto: el primer candidato que valida o, si ninguno, el primero.
+
+    El primer candidato no siempre es el IBAN. El patron generico tambien casa con un
+    codigo impreso encima: el CUPS de una factura de la luz (20 caracteres que empiezan
+    por ES), o un identificador de acreedor, un ISIN o un numero de pedido pegados a la
+    palabra IBAN de la linea siguiente. Ninguno de esos valida (longitud de su pais y
+    modulo 97) y el IBAN de debajo si, asi que se sigue buscando. Se sigue desde el
+    caracter siguiente al principio del candidato, no desde su final, porque el pegote
+    puede haberse llevado tambien los primeros grupos del IBAN de verdad.
+
+    Si ninguno valida sale el primero, tal como esta impreso: un IBAN con una errata
+    no desaparece, sale y lo marca el validador.
+    """
+    first = None
+    position = 0
+    for _ in range(MAX_IBAN_CANDIDATES):
+        match = _IBAN.search(text, position)
+        if match is None:
+            break
+        candidate = _trim_iban(re.sub(r"\s", "", match[1]))
+        if validate_iban(candidate):
+            return candidate
+        if first is None:
+            first = candidate
+        position = match.start() + 1
+    return first
+
+
 class InvoiceParser:
     def parse(self, text: str) -> InvoiceFields:
         # Los patrones encadenan `\s*`, `[:\s]` y `\s*`: ante una tira larga de
@@ -186,9 +221,7 @@ class InvoiceParser:
         # en blanco ya no lo separaban de la linea siguiente ("...1332" + "Tipo de
         # IVA" daba un IBAN acabado en TIPO). Sus repeticiones estan acotadas, asi
         # que su coste ya es lineal sin normalizar.
-        iban_match = _IBAN.search(original.upper())
-        if iban_match:
-            fields.iban = _trim_iban(re.sub(r"\s", "", iban_match[1]))
+        fields.iban = _find_iban(original.upper())
         return fields
 
     @staticmethod

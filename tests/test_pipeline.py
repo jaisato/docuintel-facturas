@@ -24,6 +24,16 @@ def test_factura_con_el_iban_de_otro_pais(sample_invoice_text):
     assert result["validation"]["iban_valid"] is True
 
 
+def test_factura_de_la_luz_con_el_cups_encima_del_iban(sample_invoice_text):
+    """El CUPS empieza por ES y tiene 20 caracteres: salia en lugar del IBAN, como no valido."""
+    linea = "IBAN: ES91 2100 0418 4502 0005 1332"
+    assert linea in sample_invoice_text
+    factura = sample_invoice_text.replace(linea, f"CUPS: ES0021000000123456AB\n{linea}")
+    result = process_document("factura.txt", factura.encode("utf-8"))
+    assert result["fields"]["iban"] == "ES9121000418450200051332"
+    assert result["validation"]["iban_valid"] is True
+
+
 def test_importes_incoherentes_bajan_confianza(sample_invoice_text):
     manipulada = sample_invoice_text.replace("TOTAL FACTURA: 6.050,00", "TOTAL FACTURA: 9.999,00")
     result = process_document("factura.txt", manipulada.encode("utf-8"))
