@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 
-from docuintel.validators import IBAN_LENGTHS
+from docuintel.validators import IBAN_LENGTHS, validate_iban
 
 MONTHS_ES = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
@@ -132,6 +132,67 @@ def _trim_iban(iban: str) -> str:
     return iban[:length] if length and len(iban) > length else iban
 
 
+# Candidatos a IBAN que se miran en un texto. Una factura trae un punado; un fichero
+# hecho a proposito puede traer cientos de miles que no validan, y cada uno cuesta una
+# vuelta del patron y un modulo 97 (1,4 s por MB sin este tope; con el, milisegundos).
+MAX_IBAN_CANDIDATES = 1000
+
+
+def _find_iban(text: str) -> str | None:
+    """El IBAN del texto. Los candidatos se recorren en orden:
+
+    - Si valida (longitud de su pais y modulo 97), es el IBAN.
+    - Si no valida y es de cuerpo entero (de un pais del registro y con al menos su
+      longitud: ver _is_whole_iban), es el IBAN de la factura con una errata. No se
+      cambia por otro que valide mas abajo, que puede ser el del cliente: un IBAN
+      equivocado que valida es lo peor que puede salir, porque no lo revisa nadie.
+      Solo se sigue mirando dentro de su tramo, por si es un codigo pegado delante del
+      IBAN de verdad, y si no aparece ahi sale el, tal como esta impreso, y lo marca
+      el validador.
+    - Si no valida y no es de cuerpo entero, es otro codigo y se salta: el CUPS de una
+      factura de la luz (20 caracteres que empiezan por ES), un identificador de
+      acreedor, un ISIN o un numero de pedido. Se sigue desde el caracter siguiente a
+      su principio, no desde su final, porque el patron generico puede haberlo pegado
+      a los primeros grupos del IBAN de verdad.
+
+    Si el texto se acaba sin ninguno de los dos, sale el primer candidato, como antes.
+    """
+    first = suspect = None
+    suspect_end = 0
+    position = 0
+    for _ in range(MAX_IBAN_CANDIDATES):
+        match = _IBAN.search(text, position)
+        if match is None or (suspect is not None and match.start() >= suspect_end):
+            break
+        candidate = _trim_iban(re.sub(r"\s", "", match[1]))
+        if validate_iban(candidate):
+            return candidate
+        if first is None:
+            first = candidate
+        if suspect is None and _is_whole_iban(match[1]):
+            suspect, suspect_end = candidate, match.end()
+        position = match.start() + 1
+    return suspect or first
+
+
+def _is_whole_iban(matched: str) -> bool:
+    """Lo casado es un IBAN de cuerpo entero: el de un pais del registro, con al menos
+    la longitud de ese pais, y que empieza como se imprime un IBAN.
+
+    Lo ultimo es porque con la longitud no basta. El patron generico pega el CUPS (20
+    caracteres seguidos) a la palabra de cuatro letras de la linea siguiente, "IBAN"
+    sin ir mas lejos, y suman los 24 de un IBAN espanol; eso no es un IBAN con una
+    errata. Un IBAN empieza por un grupo de cuatro, si va en grupos, o lleva todos sus
+    caracteres seguidos; un codigo mas corto pegado a otra palabra, ni lo uno ni lo otro.
+    """
+    printed = re.sub(r"\s", "", matched)
+    length = IBAN_LENGTHS.get(printed[:2])
+    if not length or len(printed) < length:
+        return False
+    first_block = len(matched.split(maxsplit=1)[0])
+    return first_block == 4 or first_block >= length
+
+
 class InvoiceParser:
     def parse(self, text: str) -> InvoiceFields:
         # Los patrones encadenan `\s*`, `[:\s]` y `\s*`: ante una tira larga de
@@ -186,9 +247,7 @@ class InvoiceParser:
         # en blanco ya no lo separaban de la linea siguiente ("...1332" + "Tipo de
         # IVA" daba un IBAN acabado en TIPO). Sus repeticiones estan acotadas, asi
         # que su coste ya es lineal sin normalizar.
-        iban_match = _IBAN.search(original.upper())
-        if iban_match:
-            fields.iban = _trim_iban(re.sub(r"\s", "", iban_match[1]))
+        fields.iban = _find_iban(original.upper())
         return fields
 
     @staticmethod

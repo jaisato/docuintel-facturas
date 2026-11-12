@@ -1,6 +1,6 @@
 import pytest
 
-from docuintel.extraction import InvoiceParser, parse_amount, parse_date
+from docuintel.extraction import MAX_IBAN_CANDIDATES, InvoiceParser, parse_amount, parse_date
 from docuintel.validators import IBAN_LENGTHS, validate_iban
 
 
@@ -227,6 +227,79 @@ def test_un_codigo_y_la_palabra_de_debajo_no_suman_un_iban():
     seguido, ninguno: doce caracteres juntos y cuatro aparte no son ni lo uno ni lo otro."""
     texto = "NIF-IVA: BE0373677674\nIBAN: ES91 2100 0418 4502 0005 1332\nTotal: 121,00"
     assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
+
+
+@pytest.mark.parametrize("etiqueta", ["IBAN: ", "IBAN "])
+@pytest.mark.parametrize(
+    "encima",
+    [
+        "CUPS: ES0021000000123456AB",  # el de la luz: 20 caracteres que empiezan por ES
+        "Identificador del acreedor: ES26000B12345678",  # el de un recibo domiciliado
+        "ISIN: ES0113900J37",
+        "Pedido: PO7354329655",
+        "NIF-IVA: BE0333019200",
+    ],
+)
+def test_un_codigo_impreso_encima_del_iban_no_sale_en_su_lugar(encima, etiqueta):
+    """El patron generico se llevaba el codigo de la linea de encima, solo (el CUPS) o
+    pegado a la palabra IBAN y a los primeros grupos del IBAN de verdad, y ese era el
+    primer candidato. Ninguno de esos valida; el IBAN de debajo, si."""
+    texto = f"{encima}\n{etiqueta}ES91 2100 0418 4502 0005 1332\nTotal: 121,00"
+    assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
+
+
+def test_un_codigo_corto_encima_y_un_iban_valido_debajo():
+    """Lo de encima empieza como un IBAN espanol y se queda en 20 caracteres: no es un
+    IBAN con una errata, es otro codigo. Se salta y sale el IBAN de debajo."""
+    texto = "Contrato: ES12 3456 7890 1234 5678\nCuenta: DE89 3704 0044 0532 0130 00"
+    assert InvoiceParser().parse(texto).iban == "DE89370400440532013000"
+
+
+@pytest.mark.parametrize(
+    "encima",
+    ["", "CUPS: ES0021000000123456AB\n"],
+    ids=["sin-nada-encima", "con-un-cups-encima"],
+)
+def test_un_iban_con_una_errata_no_se_cambia_por_otro_que_valida_mas_abajo(encima):
+    """Un IBAN de cuerpo entero que no valida es el de la factura, con una errata. El
+    que valida mas abajo (el del cliente) no es el suyo: darlo por bueno seria lo peor
+    que puede salir, porque no lo revisaria nadie."""
+    texto = (
+        f"{encima}IBAN: ES91 2100 0418 4502 0005 1333\n"
+        "Cuenta del cliente: DE89 3704 0044 0532 0130 00\n"
+    )
+    iban = InvoiceParser().parse(texto).iban
+    assert iban == "ES9121000418450200051333"
+    assert not validate_iban(iban)
+
+
+def test_un_codigo_pegado_delante_del_iban_no_lo_tapa():
+    """Un NIF-IVA belga impreso en grupos y el primer grupo del IBAN suman los 16
+    caracteres de un IBAN belga: es de cuerpo entero y no valida. El IBAN de verdad
+    empieza dentro de su tramo, y ahi si se sigue mirando."""
+    texto = "BE03 7367 7674 ES91 2100 0418 4502 0005 1332\nTotal: 121,00"
+    assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
+
+
+def test_si_ningun_candidato_valida_sale_el_primero_tal_como_esta_impreso():
+    """Como hasta ahora: un IBAN con una errata no desaparece, sale y lo marca el validador."""
+    texto = "IBAN: ES91 2100 0418 4502 0005 1333\nCuenta: DE89 3704 0044 0532 0130 01"
+    iban = InvoiceParser().parse(texto).iban
+    assert iban == "ES9121000418450200051333"
+    assert not validate_iban(iban)
+
+
+def test_solo_se_miran_los_primeros_candidatos():
+    """Con miles de candidatos que no validan (un fichero hecho a proposito: cada uno
+    cuesta una vuelta del patron y un modulo 97) se deja de buscar y sale el primero."""
+    no_valida = "Ref. XX12 3456 7890 1234 5678."  # 20 caracteres de un pais que no existe
+    de_verdad = "IBAN: ES91 2100 0418 4502 0005 1332"
+
+    pocos = "\n".join([no_valida] * (MAX_IBAN_CANDIDATES - 1) + [de_verdad])
+    assert InvoiceParser().parse(pocos).iban == "ES9121000418450200051332"
+
+    demasiados = "\n".join([no_valida] * MAX_IBAN_CANDIDATES + [de_verdad])
+    assert InvoiceParser().parse(demasiados).iban == "XX123456789012345678"
 
 
 def test_texto_hostil_no_dispara_el_coste_de_las_regex():
