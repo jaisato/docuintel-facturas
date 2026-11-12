@@ -139,32 +139,58 @@ MAX_IBAN_CANDIDATES = 1000
 
 
 def _find_iban(text: str) -> str | None:
-    """El IBAN del texto: el primer candidato que valida o, si ninguno, el primero.
+    """El IBAN del texto. Los candidatos se recorren en orden:
 
-    El primer candidato no siempre es el IBAN. El patron generico tambien casa con un
-    codigo impreso encima: el CUPS de una factura de la luz (20 caracteres que empiezan
-    por ES), o un identificador de acreedor, un ISIN o un numero de pedido pegados a la
-    palabra IBAN de la linea siguiente. Ninguno de esos valida (longitud de su pais y
-    modulo 97) y el IBAN de debajo si, asi que se sigue buscando. Se sigue desde el
-    caracter siguiente al principio del candidato, no desde su final, porque el pegote
-    puede haberse llevado tambien los primeros grupos del IBAN de verdad.
+    - Si valida (longitud de su pais y modulo 97), es el IBAN.
+    - Si no valida y es de cuerpo entero (de un pais del registro y con al menos su
+      longitud: ver _is_whole_iban), es el IBAN de la factura con una errata. No se
+      cambia por otro que valide mas abajo, que puede ser el del cliente: un IBAN
+      equivocado que valida es lo peor que puede salir, porque no lo revisa nadie.
+      Solo se sigue mirando dentro de su tramo, por si es un codigo pegado delante del
+      IBAN de verdad, y si no aparece ahi sale el, tal como esta impreso, y lo marca
+      el validador.
+    - Si no valida y no es de cuerpo entero, es otro codigo y se salta: el CUPS de una
+      factura de la luz (20 caracteres que empiezan por ES), un identificador de
+      acreedor, un ISIN o un numero de pedido. Se sigue desde el caracter siguiente a
+      su principio, no desde su final, porque el patron generico puede haberlo pegado
+      a los primeros grupos del IBAN de verdad.
 
-    Si ninguno valida sale el primero, tal como esta impreso: un IBAN con una errata
-    no desaparece, sale y lo marca el validador.
+    Si el texto se acaba sin ninguno de los dos, sale el primer candidato, como antes.
     """
-    first = None
+    first = suspect = None
+    suspect_end = 0
     position = 0
     for _ in range(MAX_IBAN_CANDIDATES):
         match = _IBAN.search(text, position)
-        if match is None:
+        if match is None or (suspect is not None and match.start() >= suspect_end):
             break
         candidate = _trim_iban(re.sub(r"\s", "", match[1]))
         if validate_iban(candidate):
             return candidate
         if first is None:
             first = candidate
+        if suspect is None and _is_whole_iban(match[1]):
+            suspect, suspect_end = candidate, match.end()
         position = match.start() + 1
-    return first
+    return suspect or first
+
+
+def _is_whole_iban(matched: str) -> bool:
+    """Lo casado es un IBAN de cuerpo entero: el de un pais del registro, con al menos
+    la longitud de ese pais, y que empieza como se imprime un IBAN.
+
+    Lo ultimo es porque con la longitud no basta. El patron generico pega el CUPS (20
+    caracteres seguidos) a la palabra de cuatro letras de la linea siguiente, "IBAN"
+    sin ir mas lejos, y suman los 24 de un IBAN espanol; eso no es un IBAN con una
+    errata. Un IBAN empieza por un grupo de cuatro, si va en grupos, o lleva todos sus
+    caracteres seguidos; un codigo mas corto pegado a otra palabra, ni lo uno ni lo otro.
+    """
+    printed = re.sub(r"\s", "", matched)
+    length = IBAN_LENGTHS.get(printed[:2])
+    if not length or len(printed) < length:
+        return False
+    first_block = len(matched.split(maxsplit=1)[0])
+    return first_block == 4 or first_block >= length
 
 
 class InvoiceParser:
