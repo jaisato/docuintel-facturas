@@ -46,12 +46,12 @@ def _pdf_en_blanco(*tamanos):
 
 
 def _ocr_simulado(monkeypatch, tamanos=None, consultas=None):
-    """pdf2image y pytesseract de mentira: registran cada llamada.
+    """pdfinfo, pdftoppm y pytesseract de mentira: registran cada llamada.
 
     pdfinfo responde con `tamanos` (ancho y alto en puntos de cada pagina) o, si
-    no se dan, con los que pypdf lee del PDF.
+    no se dan, con los que pypdf lee del PDF. De pdftoppm se anotan las opciones
+    con las que se le llama y el plazo.
     """
-    import io
     import sys
     import types
 
@@ -60,15 +60,28 @@ def _ocr_simulado(monkeypatch, tamanos=None, consultas=None):
     rasterizadas: list[dict] = []
     reconocidas: list[dict] = []
 
-    def convert_from_bytes(content, **kwargs):
-        rasterizadas.append(kwargs)
-        return [f"pagina-{kwargs['first_page']}"]
+    def run(command, **kwargs):
+        assert command[0] == "pdftoppm"
+        opcion = {nombre: command[command.index(nombre) + 1] for nombre in ("-r", "-f", "-l")}
+        rasterizadas.append(
+            {
+                "dpi": int(opcion["-r"]),
+                "first_page": int(opcion["-f"]),
+                "last_page": int(opcion["-l"]),
+                "grayscale": "-gray" in command,
+                "use_cropbox": "-cropbox" in command,
+                "timeout": kwargs.get("timeout"),
+            }
+        )
+        # Un PGM de 1 x 1 cuyo unico pixel es el numero de pagina
+        pgm = b"P5\n1 1\n255\n" + bytes([int(opcion["-f"])])
+        return types.SimpleNamespace(stdout=pgm, stderr=b"", returncode=0)
 
     def image_to_string(imagen, **kwargs):
         reconocidas.append(kwargs)
-        return f"texto de {imagen}"
+        return f"texto de pagina-{imagen.getpixel((0, 0))}"
 
-    def pdfinfo_from_bytes(content, **kwargs):
+    def pdfinfo_from_path(pdf_path, **kwargs):
         if consultas is not None:
             consultas.append(kwargs)
         paginas = tamanos
@@ -77,7 +90,7 @@ def _ocr_simulado(monkeypatch, tamanos=None, consultas=None):
 
             paginas = [
                 (float(p.mediabox.width), float(p.mediabox.height))
-                for p in PdfReader(io.BytesIO(content)).pages
+                for p in PdfReader(pdf_path).pages
             ]
         # Como `pdfinfo -f 1 -l N`: "Page    2 size:  14400 x 14400 pts"
         info = {"Pages": len(paginas)}
@@ -86,15 +99,12 @@ def _ocr_simulado(monkeypatch, tamanos=None, consultas=None):
         return info
 
     monkeypatch.setitem(
-        sys.modules,
-        "pdf2image",
-        types.SimpleNamespace(
-            convert_from_bytes=convert_from_bytes, pdfinfo_from_bytes=pdfinfo_from_bytes
-        ),
+        sys.modules, "pdf2image", types.SimpleNamespace(pdfinfo_from_path=pdfinfo_from_path)
     )
     monkeypatch.setitem(
         sys.modules, "pytesseract", types.SimpleNamespace(image_to_string=image_to_string)
     )
+    monkeypatch.setattr("docuintel.ocr.subprocess.run", run)
     monkeypatch.setattr(ocr, "_pdf_text", lambda content, *a: "")  # PDF escaneado, sin texto
     return rasterizadas, reconocidas
 

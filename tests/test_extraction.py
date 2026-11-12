@@ -112,6 +112,36 @@ def test_el_iban_no_absorbe_la_palabra_que_le_sigue(separador):
     assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
 
 
+@pytest.mark.parametrize(
+    "tras_el_iban",
+    [
+        "\nTipo de IVA: 21%",  # un solo salto de linea
+        " Pago a 30 dias",  # en la misma linea
+        "\nSubtotal: 100,00",  # ocho letras: dos grupos de mas
+        "\n2026 Nota: sin recargo",  # un numero y una palabra
+        "\nBBVA oficina 0182",
+    ],
+)
+@pytest.mark.parametrize("impreso", ["ES91 2100 0418 4502 0005 1332", "ES9121000418450200051332"])
+def test_el_iban_espanol_acaba_en_sus_24_caracteres(impreso, tras_el_iban):
+    """El patron tambien casa con lo que sigue al IBAN si son cuatro u ocho letras o
+    digitos tras un solo espacio o salto de linea: el IBAN salia con "TIPO" detras."""
+    texto = f"IBAN: {impreso}{tras_el_iban}"
+    assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
+
+
+def test_un_iban_con_una_errata_sale_como_esta_impreso():
+    """No valida, pero es lo que pone la factura: lo marca el validador, no el parser."""
+    texto = "IBAN: ES91 2100 0418 4502 0005 1333\nTipo de IVA: 21%"
+    assert InvoiceParser().parse(texto).iban == "ES9121000418450200051333"
+
+
+def test_un_iban_de_un_pais_sin_longitud_conocida_no_se_recorta():
+    # Polonia: 28 caracteres, mas que los 24 de uno espanol
+    texto = "IBAN: PL61 1090 1014 0000 0712 1981 2874\n\nGracias por su confianza"
+    assert InvoiceParser().parse(texto).iban == "PL61109010140000071219812874"
+
+
 def test_texto_hostil_no_dispara_el_coste_de_las_regex():
     """Un fichero pequeno no puede ocupar el worker minutos en el motor de regex.
 
