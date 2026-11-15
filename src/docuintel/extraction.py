@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass
+from datetime import date
 
 from docuintel.validators import IBAN_LENGTHS, validate_iban
 
@@ -69,20 +70,34 @@ def parse_amount(raw: str) -> float | None:
         return None
 
 
+_NUMERIC_DATE = re.compile(r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})\b")
+_LONG_DATE = re.compile(r"\b(\d{1,2})\s+de\s+([a-zA-Z]+)\s+de\s+(\d{4})\b", re.IGNORECASE)
+
+
+def _iso_date(year: int, month: int, day: int) -> str | None:
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
 def parse_date(text: str) -> str | None:
-    """Devuelve la primera fecha encontrada en formato ISO."""
-    match = re.search(r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})\b", text)
-    if match:
-        day, month, year = int(match[1]), int(match[2]), int(match[3])
-        if 1 <= day <= 31 and 1 <= month <= 12:
-            return f"{year:04d}-{month:02d}-{day:02d}"
-    match = re.search(
-        r"\b(\d{1,2})\s+de\s+([a-zA-Z]+)\s+de\s+(\d{4})\b", text, flags=re.IGNORECASE
-    )
-    if match:
-        month_number = MONTHS_ES.get(match[2].lower())
-        if month_number:
-            return f"{int(match[3]):04d}-{month_number:02d}-{int(match[1]):02d}"
+    """Devuelve la primera fecha valida encontrada en formato ISO (antes las numericas).
+
+    Una fecha que no existe se salta y se sigue buscando: antes salia tal cual
+    ("31/02/2026" daba "2026-02-31", que no es una fecha ISO) o, si no pasaba la
+    comprobacion de rangos, se dejaba de buscar en ese formato aunque hubiera otra
+    fecha valida mas abajo.
+    """
+    for match in _NUMERIC_DATE.finditer(text):
+        iso = _iso_date(int(match[3]), int(match[2]), int(match[1]))
+        if iso:
+            return iso
+    for match in _LONG_DATE.finditer(text):
+        month = MONTHS_ES.get(match[2].lower())
+        iso = _iso_date(int(match[3]), month, int(match[1])) if month else None
+        if iso:
+            return iso
     return None
 
 

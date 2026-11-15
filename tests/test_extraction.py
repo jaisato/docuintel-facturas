@@ -61,6 +61,27 @@ class TestParseDate:
     def test_sin_fecha(self):
         assert parse_date("sin fechas aqui") is None
 
+    @pytest.mark.parametrize(
+        "texto", ["31/02/2026", "29/02/2025", "45 de julio de 2026", "31 de abril de 2026"]
+    )
+    def test_una_fecha_que_no_existe_no_sale(self, texto):
+        """Salia tal cual: "31/02/2026" daba "2026-02-31", que no es una fecha ISO."""
+        assert parse_date(texto) is None
+
+    def test_el_29_de_febrero_de_un_bisiesto_si_existe(self):
+        assert parse_date("29/02/2024") == "2024-02-29"
+
+    @pytest.mark.parametrize(
+        "texto",
+        [
+            "Ref. 45/12/2026\nFecha: 15/06/2026",
+            "Lote 99 de julio de 2026, emitida el 15 de junio de 2026",
+        ],
+    )
+    def test_tras_una_fecha_imposible_se_sigue_buscando(self, texto):
+        """Si la primera no pasaba la comprobacion se dejaba de buscar en su formato."""
+        assert parse_date(texto) == "2026-06-15"
+
 
 class TestInvoiceParser:
     def test_factura_completa(self, sample_invoice_text):
