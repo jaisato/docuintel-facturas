@@ -11,7 +11,7 @@ import re
 from dataclasses import asdict, dataclass
 from datetime import date
 
-from docuintel.validators import IBAN_LENGTHS, validate_iban
+from docuintel.validators import IBAN_LENGTHS, validate_iban, validate_tax_id
 
 MONTHS_ES = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
@@ -19,7 +19,10 @@ MONTHS_ES = {
     "noviembre": 11, "diciembre": 12,
 }
 
-TAX_ID_PATTERN = r"(?:[A-HJNP-SUW]\d{7}[0-9A-J]|\d{8}[A-Z]|[XYZ]\d{7}[A-Z])"
+# NIF, NIE o CIF, seguidos o con el guion con el que muchas facturas los imprimen: tras
+# la letra de un CIF o de un NIE, o antes de la letra de control de un NIF o un NIE
+# ("B-65410011", "12345678-Z", "X-1234567-L").
+TAX_ID_PATTERN = r"(?:[A-HJNP-SUW]-?\d{7}[0-9A-J]|\d{8}-?[A-Z]|[XYZ]-?\d{7}-?[A-Z])"
 
 
 @dataclass
@@ -221,6 +224,27 @@ def _is_whole_iban(matched: str) -> bool:
     return first_block == 4 or first_block >= length
 
 
+def _tax_ids(text: str, invoice_number: str | None = None) -> list[str]:
+    """Los NIF/NIE/CIF del texto, sin repetir, en orden y sin guiones.
+
+    Sin el guion, "CIF: B-65410011" no se reconocia: faltaba el del emisor o, peor,
+    el NIF del cliente, impreso seguido, pasaba a ser el del emisor y validaba. Con
+    guion tambien se escriben numeros de factura o de pedido ("P-12345678"), asi que
+    uno con guion solo cuenta si valida; uno seguido sale aunque no valide, como hasta
+    ahora, y lo marca el validador. El numero de la factura, que puede tener la forma
+    de un CIF y validar por casualidad ("F-20260147"), no es ninguno de los dos.
+    """
+    skip = (invoice_number or "").upper().replace("-", "")
+    tax_ids = []
+    for printed in re.findall(rf"\b{TAX_ID_PATTERN}\b", text.upper()):
+        tax_id = printed.replace("-", "")
+        if tax_id == skip:
+            continue
+        if tax_id == printed or validate_tax_id(tax_id):
+            tax_ids.append(tax_id)
+    return list(dict.fromkeys(tax_ids))
+
+
 class InvoiceParser:
     def parse(self, text: str) -> InvoiceFields:
         # Los patrones encadenan `\s*`, `[:\s]` y `\s*`: ante una tira larga de
@@ -248,8 +272,7 @@ class InvoiceParser:
         )
         fields.issue_date = parse_date(text)
 
-        tax_ids = re.findall(rf"\b{TAX_ID_PATTERN}\b", text.upper())
-        unique_ids = list(dict.fromkeys(tax_ids))
+        unique_ids = _tax_ids(text, fields.invoice_number)
         if unique_ids:
             fields.emitter_tax_id = unique_ids[0]
         if len(unique_ids) > 1:

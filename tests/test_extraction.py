@@ -196,6 +196,38 @@ class TestInvoiceParser:
         """De "Total factura: 121,00" salia "121" como numero de factura."""
         assert InvoiceParser().parse("Total factura: 121,00 €").invoice_number is None
 
+    @pytest.mark.parametrize(
+        ("impreso", "nif"),
+        [
+            ("CIF: B-65410011", "B65410011"),
+            ("NIF: 12345678-Z", "12345678Z"),
+            ("NIE: X-1234567-L", "X1234567L"),
+        ],
+    )
+    def test_nif_nie_y_cif_con_guion(self, impreso, nif):
+        """Con el guion con el que muchas facturas los imprimen no se reconocian."""
+        assert InvoiceParser().parse(impreso).emitter_tax_id == nif
+
+    def test_el_cif_del_emisor_con_guion_no_lo_tapa_el_nif_del_cliente(self):
+        """Sin reconocer el del emisor, el NIF del cliente pasaba a ser el del emisor."""
+        fields = InvoiceParser().parse("Emisor CIF: B-65410011\nCliente NIF: 12345678Z")
+        assert fields.emitter_tax_id == "B65410011"
+        assert fields.customer_tax_id == "12345678Z"
+
+    def test_un_codigo_con_guion_que_no_valida_no_es_un_nif(self):
+        fields = InvoiceParser().parse("Pedido: B-65410012\nCIF: A58818501")
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id is None
+
+    @pytest.mark.parametrize("numero", ["F-20260147", "F20260147"])
+    def test_el_numero_de_factura_no_es_un_nif(self, numero):
+        """El numero "F20260147" tiene la forma de un CIF y su digito de control cuadra."""
+        texto = f"Factura nº {numero}\nCIF: A58818501\nCliente: B-65410011"
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == numero
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id == "B65410011"
+
     def test_campos_separados_por_varios_espacios_y_saltos_de_linea(self):
         texto = (
             "Factura nº:\n\n   F-77\nSub   total:   100,00\n"
