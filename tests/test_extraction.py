@@ -81,6 +81,21 @@ class TestInvoiceParser:
         assert fields.tax_rate == 21.0
         assert fields.tax_amount == 210.0
 
+    def test_iva_solo_como_palabra(self):
+        """Palabras como "activa", "alternativa" o "definitiva" acaban en "iva": sin el
+        limite de palabra el consumo de una factura de la luz salia como cuota de IVA y
+        el descuento de una tarifa como su tipo."""
+        texto = (
+            "Energia activa: 350 kWh\n"
+            "Tarifa alternativa 10% dto.\n"
+            "Base imponible: 100,00 €\n"
+            "IVA (21%): 21,00 €\n"
+            "Total: 121,00 €\n"
+        )
+        fields = InvoiceParser().parse(texto)
+        assert fields.tax_rate == 21.0
+        assert fields.tax_amount == 21.0
+
     def test_total_a_pagar_e_iva_incluido(self):
         a_pagar = InvoiceParser().parse("Subtotal: 100,00\nIVA (21%): 21,00\nTotal a pagar: 121,00")
         assert a_pagar.total_amount == 121.0

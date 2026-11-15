@@ -225,12 +225,15 @@ class InvoiceParser:
             base_raw = self._search(text, rf"\bsub[\s-]?total\s*[:\s]\s*{AMOUNT}")
         fields.base_amount = parse_amount(base_raw) if base_raw else None
 
-        rate_raw = self._search(text, r"IVA\s*[:(]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
+        # "IVA" como palabra: sin el \b casaba al final de "activa", "alternativa" o
+        # "definitiva", y en una factura de la luz "Energia activa: 350 kWh" salia
+        # como cuota de IVA.
+        rate_raw = self._search(text, r"\bIVA\s*[:(]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
         fields.tax_rate = parse_amount(rate_raw) if rate_raw else None
 
         tax_raw = self._search(
             text,
-            rf"(?:cuota\s+)?IVA(?:\s*\(?\s*\d{{1,2}}(?:[.,]\d{{1,2}})?\s*%\s*\)?)?\s*[:\s]\s*"
+            rf"\b(?:cuota\s+)?IVA(?:\s*\(?\s*\d{{1,2}}(?:[.,]\d{{1,2}})?\s*%\s*\)?)?\s*[:\s]\s*"
             rf"{AMOUNT}{NOT_PERCENT}",
         )
         fields.tax_amount = parse_amount(tax_raw) if tax_raw else None
