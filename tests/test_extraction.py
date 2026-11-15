@@ -17,6 +17,36 @@ class TestParseAmount:
     def test_invalido(self):
         assert parse_amount("abc") is None
 
+    @pytest.mark.parametrize(
+        ("impreso", "importe"),
+        [
+            ("6.050 €", 6050.0),
+            ("1.234.567", 1234567.0),
+            ("1,234", 1234.0),
+            ("1,234,567", 1234567.0),
+        ],
+    )
+    def test_separador_de_miles_sin_decimales(self, impreso, importe):
+        """Un solo separador seguido de tres digitos es el de miles: ningun importe
+        lleva tres decimales. Antes "6.050 €" eran 6,05 y "1.234.567" no se leia."""
+        assert parse_amount(impreso) == importe
+
+    @pytest.mark.parametrize(
+        ("impreso", "importe"),
+        [("12,50", 12.5), ("1.5", 1.5), ("0,125", 0.12), ("1234.56", 1234.56)],
+    )
+    def test_los_decimales_siguen_siendo_decimales(self, impreso, importe):
+        assert parse_amount(impreso) == importe
+
+    @pytest.mark.parametrize(
+        ("impreso", "importe"),
+        [("121,00.", 121.0), ("1.210,00.", 1210.0), ("6.050,", 6050.0)],
+    )
+    def test_la_puntuacion_detras_del_importe_no_es_un_separador(self, impreso, importe):
+        """Con el punto final, "121,00." se leia en formato anglosajon como 12100 y
+        "1.210,00." no se leia."""
+        assert parse_amount(impreso) == importe
+
 
 class TestParseDate:
     def test_dd_mm_yyyy(self):
@@ -80,6 +110,15 @@ class TestInvoiceParser:
         fields = InvoiceParser().parse(texto)
         assert fields.tax_rate == 21.0
         assert fields.tax_amount == 210.0
+
+    def test_importes_sin_decimales_con_separador_de_miles(self):
+        """Leidos como decimales (5,00 + 1,05 = 6,05) las cuentas cuadraban y la factura
+        pasaba sin revision con importes mil veces menores."""
+        texto = "Base imponible: 5.000 €\nIVA (21%): 1.050 €\nTotal: 6.050 €\n"
+        fields = InvoiceParser().parse(texto)
+        assert fields.base_amount == 5000.0
+        assert fields.tax_amount == 1050.0
+        assert fields.total_amount == 6050.0
 
     def test_iva_solo_como_palabra(self):
         """Palabras como "activa", "alternativa" o "definitiva" acaban en "iva": sin el

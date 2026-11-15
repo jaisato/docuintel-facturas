@@ -37,10 +37,21 @@ class InvoiceFields:
         return asdict(self)
 
 
+# Un importe sin decimales con separador de miles: "6.050", "1.234.567" o "1,234".
+# Un solo tipo de separador, siempre seguido de tres digitos justos, y delante de uno
+# a tres que no empiezan por cero ("0,125" si es un decimal). Leido como decimal,
+# "Total: 6.050 €" eran 6,05 €, y con la base y la cuota leidas igual (5,00 y 1,05)
+# las cuentas cuadraban: la factura pasaba sin revision con importes mil veces menores.
+_THOUSANDS_ONLY = re.compile(r"-?[1-9]\d{0,2}([.,])\d{3}(?:\1\d{3})*")
+
+
 def parse_amount(raw: str) -> float | None:
-    """Convierte '1.234,56', '1,234.56' o '1234.56' a float."""
+    """Convierte '1.234,56', '1,234.56', '1234.56' o '6.050' a float."""
     value = raw.strip().replace("€", "").replace("EUR", "").strip()
     value = re.sub(r"[^\d.,-]", "", value)
+    # Un punto o una coma al final es puntuacion ("Total: 121,00."), no un separador:
+    # con el, "121,00." se leia en formato anglosajon como 12100.
+    value = value.rstrip(".,")
     if not value:
         return None
     if "," in value and "." in value:
@@ -48,6 +59,8 @@ def parse_amount(raw: str) -> float | None:
             value = value.replace(".", "").replace(",", ".")
         else:  # formato anglosajon 1,234.56
             value = value.replace(",", "")
+    elif _THOUSANDS_ONLY.fullmatch(value):
+        value = value.replace(".", "").replace(",", "")
     elif "," in value:
         value = value.replace(",", ".")
     try:
