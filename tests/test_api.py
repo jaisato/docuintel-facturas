@@ -423,3 +423,53 @@ def test_la_senal_de_fallo_de_celery_marca_el_documento(tmp_path, monkeypatch):
         assert doc.status == "error"
         assert doc.error == "Tiempo de procesado agotado"
     assert not fichero.exists()
+
+
+def _bd_caida():
+    from sqlalchemy.exc import OperationalError
+
+    return OperationalError("SELECT 1", {}, ConnectionError("server closed the connection"))
+
+
+def test_un_fallo_de_la_bd_en_el_worker_se_reintenta(tmp_path, monkeypatch):
+    """max_retries estaba declarado pero nada reintentaba: con Postgres reiniciandose
+    la tarea fallaba a la primera y el documento se quedaba en "pending"."""
+    tasks = pytest.importorskip("docuintel.tasks")
+    from docuintel.config import Settings
+
+    bd = f"sqlite:///{tmp_path}/reintento.db"
+    monkeypatch.setattr(tasks, "settings", Settings(environment="test", database_url=bd))
+    monkeypatch.setattr(tasks, "_get_session_factory", lambda: None)
+    llamadas = []
+
+    def run_processing(document_id, file_path, settings, session_factory):
+        llamadas.append(document_id)
+        if len(llamadas) == 1:
+            raise _bd_caida()
+
+    monkeypatch.setattr(tasks, "run_processing", run_processing)
+    resultado = tasks.process_document_task.apply(args=("doc-1", str(tmp_path / "f.pdf")))
+    assert resultado.successful()
+    assert llamadas == ["doc-1", "doc-1"]
+
+
+def test_agotados_los_reintentos_la_tarea_falla(tmp_path, monkeypatch):
+    tasks = pytest.importorskip("docuintel.tasks")
+    from sqlalchemy.exc import OperationalError
+
+    from docuintel.config import Settings
+
+    bd = f"sqlite:///{tmp_path}/agotados.db"
+    monkeypatch.setattr(tasks, "settings", Settings(environment="test", database_url=bd))
+    monkeypatch.setattr(tasks, "_get_session_factory", lambda: None)
+    llamadas = []
+
+    def run_processing(document_id, file_path, settings, session_factory):
+        llamadas.append(document_id)
+        raise _bd_caida()
+
+    monkeypatch.setattr(tasks, "run_processing", run_processing)
+    resultado = tasks.process_document_task.apply(args=("doc-1", str(tmp_path / "f.pdf")))
+    assert resultado.failed()
+    assert isinstance(resultado.result, OperationalError)
+    assert len(llamadas) == 1 + tasks.process_document_task.max_retries

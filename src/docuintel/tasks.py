@@ -6,6 +6,7 @@ import logging
 
 from celery import Celery
 from celery.signals import task_failure
+from sqlalchemy.exc import OperationalError
 
 from docuintel.config import get_settings
 from docuintel.db import build_session_factory
@@ -47,7 +48,20 @@ def _get_session_factory():
 TASK_NAME = "docuintel.process_document"
 
 
-@celery_app.task(name=TASK_NAME, bind=True, max_retries=2)
+# max_retries estaba declarado, pero nada reintentaba: run_processing captura los
+# fallos del documento y lo deja en "error", y lo unico que sale de el es un fallo
+# de la BD (Postgres reiniciandose, p. ej. al recrearlo un despliegue con una imagen
+# nueva). Sin reintento la tarea fallaba y la senal task_failure tampoco llegaba a
+# la BD: el documento se quedaba en "pending" o "processing" y su fichero en disco.
+# Se reintenta con espera creciente; agotados los reintentos, task_failure lo marca.
+@celery_app.task(
+    name=TASK_NAME,
+    bind=True,
+    max_retries=2,
+    autoretry_for=(OperationalError,),
+    retry_backoff=5,
+    retry_backoff_max=60,
+)
 def process_document_task(self, document_id: str, file_path: str) -> None:
     run_processing(document_id, file_path, settings, _get_session_factory())
 
