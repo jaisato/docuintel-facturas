@@ -167,6 +167,35 @@ class TestInvoiceParser:
         simplificada = InvoiceParser().parse("Factura simplificada nº: FS-0012\nTotal: 5,00")
         assert simplificada.invoice_number == "FS-0012"
 
+    @pytest.mark.parametrize(
+        "texto",
+        [
+            "Factura número: 2026-01",
+            "FACTURA NÚMERO 2026-01",
+            "Factura núm. 2026-01",
+            "Factura Núm.: 2026-01",
+        ],
+    )
+    def test_numero_y_num_con_tilde(self, texto):
+        """Solo se aceptaban "numero" y "num." sin tilde: con ella no salia numero."""
+        assert InvoiceParser().parse(texto).invoice_number == "2026-01"
+
+    @pytest.mark.parametrize(
+        "encima",
+        [
+            "Fecha factura: 15/06/2026",
+            "Fecha de factura: 15 de junio de 2026",
+            "Vencimiento factura: 15-07-26",
+        ],
+    )
+    def test_la_fecha_de_la_factura_no_es_su_numero(self, encima):
+        texto = f"{encima}\nNúmero factura: F-2026-001\nTotal: 121,00"
+        assert InvoiceParser().parse(texto).invoice_number == "F-2026-001"
+
+    def test_el_total_de_la_factura_no_es_su_numero(self):
+        """De "Total factura: 121,00" salia "121" como numero de factura."""
+        assert InvoiceParser().parse("Total factura: 121,00 €").invoice_number is None
+
     def test_campos_separados_por_varios_espacios_y_saltos_de_linea(self):
         texto = (
             "Factura nº:\n\n   F-77\nSub   total:   100,00\n"

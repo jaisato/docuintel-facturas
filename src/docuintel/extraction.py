@@ -234,9 +234,16 @@ class InvoiceParser:
         fields = InvoiceFields()
         fields.invoice_number = self._search(
             text,
-            # Con al menos un digito: "Factura simplificada/rectificativa" no es un numero
+            # La fecha de la factura no es su numero: "Fecha factura: 15/06/2026" (o
+            # "Vencimiento factura: ...") encima del numero salia como numero.
+            r"(?<!fecha )(?<!fecha de )(?<!fecha de la )"
             r"(?:factura(?:\s+(?:simplificada|rectificativa|proforma))?|invoice)"
-            r"\s*(?:n[ºo°.:]*|num\.?:?|numero:?|#)?\s*[:\s]\s*"
+            # "número" y "núm." con su tilde, como se escriben.
+            r"\s*(?:n[ºo°.:]*|n[uú]m\.?:?|n[uú]mero:?|#)?\s*[:\s]\s*"
+            r"(?!\d{1,2}[/\-]\d{1,2}[/\-]\d{2}(?:\d{2})?(?![A-Z0-9\-/_]))"
+            # Ni un importe: de "Total factura: 121,00" salia "121".
+            r"(?![A-Z0-9\-/_]*[.,]\d)"
+            # Con al menos un digito: "Factura simplificada/rectificativa" no es un numero
             r"((?=[A-Z0-9\-/_]*\d)[A-Z0-9][A-Z0-9\-/_]{1,24})",
         )
         fields.issue_date = parse_date(text)
