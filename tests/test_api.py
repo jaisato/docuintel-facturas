@@ -473,3 +473,35 @@ def test_agotados_los_reintentos_la_tarea_falla(tmp_path, monkeypatch):
     assert resultado.failed()
     assert isinstance(resultado.result, OperationalError)
     assert len(llamadas) == 1 + tasks.process_document_task.max_retries
+
+
+def test_los_reintentos_esperan_5_y_10_segundos(tmp_path, monkeypatch):
+    """Por defecto Celery sortea la espera de cada reintento entre cero y su tope
+    (retry_jitter): los dos reintentos podian salir seguidos, sin dar tiempo a que
+    Postgres volviera, y el documento se quedaba en "pending" igual que sin reintentos."""
+    tasks = pytest.importorskip("docuintel.tasks")
+    from docuintel.config import Settings
+
+    bd = f"sqlite:///{tmp_path}/esperas.db"
+    monkeypatch.setattr(tasks, "settings", Settings(environment="test", database_url=bd))
+    monkeypatch.setattr(tasks, "_get_session_factory", lambda: None)
+
+    def run_processing(document_id, file_path, settings, session_factory):
+        raise _bd_caida()
+
+    monkeypatch.setattr(tasks, "run_processing", run_processing)
+    esperas = []
+    retry = tasks.process_document_task.retry
+
+    def retry_anotando(*args, **kwargs):
+        esperas.append(kwargs.get("countdown"))
+        return retry(*args, **kwargs)
+
+    monkeypatch.setattr(tasks.process_document_task, "retry", retry_anotando)
+    # El sorteo, en su valor mas bajo. Sin retry_jitter no se consulta.
+    monkeypatch.setattr("celery.utils.time.random.randrange", lambda tope: 0)
+    resultado = tasks.process_document_task.apply(args=("doc-1", str(tmp_path / "f.pdf")))
+    assert resultado.failed()
+    # La tercera llamada a retry es la que se rinde: su espera no llega a usarse.
+    assert esperas[:2] == [5, 10]
+    assert len(esperas) == 1 + tasks.process_document_task.max_retries

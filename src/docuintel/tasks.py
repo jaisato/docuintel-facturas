@@ -54,6 +54,8 @@ TASK_NAME = "docuintel.process_document"
 # nueva). Sin reintento la tarea fallaba y la senal task_failure tampoco llegaba a
 # la BD: el documento se quedaba en "pending" o "processing" y su fichero en disco.
 # Se reintenta con espera creciente; agotados los reintentos, task_failure lo marca.
+# Sin retry_jitter=False Celery sortea cada espera entre cero y su tope: los dos
+# reintentos podian salir seguidos, antes de que Postgres volviera. Asi son 5 y 10 s.
 @celery_app.task(
     name=TASK_NAME,
     bind=True,
@@ -61,6 +63,7 @@ TASK_NAME = "docuintel.process_document"
     autoretry_for=(OperationalError,),
     retry_backoff=5,
     retry_backoff_max=60,
+    retry_jitter=False,
 )
 def process_document_task(self, document_id: str, file_path: str) -> None:
     run_processing(document_id, file_path, settings, _get_session_factory())

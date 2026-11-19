@@ -98,7 +98,7 @@ Guía completa: [`deploy/DESPLIEGUE_NETCUP.md`](deploy/DESPLIEGUE_NETCUP.md). Re
 - Workers con `acks_late` + reintentos: un documento no se pierde si el worker cae. Si el proceso
   que lo procesaba muere (OOM, SIGKILL) o agota el límite duro de Celery, la señal `task_failure`
   lo deja en `error` en vez de en `processing` para siempre. Un fallo de la BD en el worker
-  (Postgres reiniciándose) se reintenta dos veces con espera creciente antes de darlo por fallido.
+  (Postgres reiniciándose) se reintenta dos veces, tras esperar 5 y 10 s, antes de darlo por fallido.
 - Validación estricta de formato/tamaño antes de tocar disco; contenedores non-root. El límite de
   `DOCU_MAX_UPLOAD_MB` se aplica al cuerpo de la petición antes de parsear el multipart: un
   `Content-Length` mayor es un 413 sin leer nada, y sin él (chunked) se corta al pasarse.
