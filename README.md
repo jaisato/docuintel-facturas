@@ -12,7 +12,7 @@ Servicio de **procesamiento inteligente de documentos** que recibe facturas (PDF
 2. **Extracción de texto por formato**: PDF nativo → `pypdf`; PDF escaneado o imagen → **Tesseract OCR** (modelo español); `.txt` directo (útil para demos).
 3. **Parsing de campos** con reglas robustas a formatos españoles: nº de factura (sin confundirlo con la fecha o el total de la factura), fecha (incluye "15 de julio de 2026"; una fecha que no existe, como el 31/02, se salta), NIF/CIF de emisor y cliente (seguidos o con guion, `B-65410011`; con guion solo si validan), base imponible, tipo y cuota de IVA, total e IBAN (el de cualquier país del registro de IBAN, impreso seguido o en grupos de cuatro; un código más corto impreso encima, como el CUPS de una factura de la luz, se salta; un IBAN de cuerpo entero que no valida sale tal cual, marcado como no válido, y no se cambia por otro que valide más abajo). Importes en formato `1.234,56 €`, `1,234.56` o, sin decimales, `6.050 €` (un separador seguido de tres dígitos es el de miles).
 4. **Validación de negocio**: dígito de control de NIF/NIE/CIF, checksum IBAN (mod-97) y longitud del IBAN de su país, y `base + IVA = total` con tolerancia de céntimos.
-5. **Confianza y triaje**: score [0-1] combinando completitud (60 %) y validaciones (40 %); si `< 0.8` → `needs_review`.
+5. **Confianza y triaje**: score [0-1] combinando completitud (60 %) y validaciones (40 %); si `< 0.8` → `needs_review`. Con cualquier puntuación van también a revisión la factura con importes incoherentes y la que trae un IBAN que no valida; el motivo queda en `validation` (`amount_errors`, `iban_errors`). Un IBAN ausente no cambia nada, y tampoco un código que sale en `iban` sin ser un IBAN de cuerpo entero (el CUPS de una factura de la luz sin IBAN, un número de pedido): sigue marcado como no válido, sin forzar la revisión.
 6. **Consulta de resultados**: `GET /documents/{id}` (estado + campos + validaciones), listados filtrables y `/stats`.
 
 ## 🏗️ Arquitectura
@@ -82,7 +82,7 @@ Sin Docker (modo síncrono + SQLite): `make install && make run`.
 make install && make test
 ```
 
-Cobertura: **validadores fiscales** (DNI/NIE con letra de control correcta e incorrecta, CIF con algoritmo oficial, IBAN mod-97 y longitudes por país, coherencia de importes — 17 casos), **parser** (formatos de importe español/anglosajón, 3 formatos de fecha, factura completa campo a campo), **pipeline** (factura válida → confianza ≥ 0.8; total manipulado → `amounts_consistent=false` y revisión; documento sin datos → baja confianza; formato no soportado) y **API end-to-end** (subida→consulta con campos extraídos, 415/422/404, listado filtrado y stats). Sin OCR ni servicios externos en tests: rápidos y deterministas.
+Cobertura: **validadores fiscales** (DNI/NIE con letra de control correcta e incorrecta, CIF con algoritmo oficial, IBAN mod-97 y longitudes por país, coherencia de importes — 17 casos), **parser** (formatos de importe español/anglosajón, 3 formatos de fecha, factura completa campo a campo), **pipeline** (factura válida → confianza ≥ 0.8; total manipulado → `amounts_consistent=false` y revisión; IBAN con una errata → revisión con su motivo, y un CUPS sin IBAN no; documento sin datos → baja confianza; formato no soportado) y **API end-to-end** (subida→consulta con campos extraídos, 415/422/404, listado filtrado y stats). Sin OCR ni servicios externos en tests: rápidos y deterministas.
 
 ## 🔁 CI/CD (GitHub Actions)
 

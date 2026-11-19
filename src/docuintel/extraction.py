@@ -36,9 +36,16 @@ class InvoiceFields:
     tax_amount: float | None = None
     total_amount: float | None = None
     iban: str | None = None
+    # Si `iban` es el IBAN de la factura (valida, o no valida pero es de cuerpo entero)
+    # y no otro codigo que se le parece, como el CUPS de una factura de la luz o un
+    # numero de pedido (ver _find_iban). No es un campo de la factura: lo usa el
+    # pipeline para decidir la revision y no sale en to_dict().
+    iban_is_whole: bool = False
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        del data["iban_is_whole"]
+        return data
 
 
 # Un importe sin decimales con separador de miles: "6.050", "1.234.567" o "1,234".
@@ -169,8 +176,8 @@ def _trim_iban(iban: str) -> str:
 MAX_IBAN_CANDIDATES = 1000
 
 
-def _find_iban(text: str) -> str | None:
-    """El IBAN del texto. Los candidatos se recorren en orden:
+def _find_iban(text: str) -> tuple[str | None, bool]:
+    """El IBAN del texto y si es de cuerpo entero. Los candidatos se recorren en orden:
 
     - Si valida (longitud de su pais y modulo 97), es el IBAN.
     - Si no valida y es de cuerpo entero (de un pais del registro y con al menos su
@@ -187,6 +194,9 @@ def _find_iban(text: str) -> str | None:
       a los primeros grupos del IBAN de verdad.
 
     Si el texto se acaba sin ninguno de los dos, sale el primer candidato, como antes.
+
+    Lo segundo que devuelve distingue los dos casos en que sale algo que no valida: el
+    IBAN de la factura con una errata (True) u otro codigo, el primer candidato (False).
     """
     first = suspect = None
     suspect_end = 0
@@ -197,13 +207,13 @@ def _find_iban(text: str) -> str | None:
             break
         candidate = _trim_iban(re.sub(r"\s", "", match[1]))
         if validate_iban(candidate):
-            return candidate
+            return candidate, True
         if first is None:
             first = candidate
         if suspect is None and _is_whole_iban(match[1]):
             suspect, suspect_end = candidate, match.end()
         position = match.start() + 1
-    return suspect or first
+    return (suspect, True) if suspect else (first, False)
 
 
 def _is_whole_iban(matched: str) -> bool:
@@ -308,7 +318,7 @@ class InvoiceParser:
         # en blanco ya no lo separaban de la linea siguiente ("...1332" + "Tipo de
         # IVA" daba un IBAN acabado en TIPO). Sus repeticiones estan acotadas, asi
         # que su coste ya es lineal sin normalizar.
-        fields.iban = _find_iban(original.upper())
+        fields.iban, fields.iban_is_whole = _find_iban(original.upper())
         return fields
 
     @staticmethod

@@ -145,6 +145,23 @@ def test_factura_incoherente_queda_en_needs_review(client):
     assert doc["status"] == "needs_review"
 
 
+def test_factura_con_un_iban_que_no_valida_queda_en_needs_review(client):
+    """Con todo lo demas correcto quedaba en "done", con la confianza en 0,9. El motivo
+    de la revision se guarda con las validaciones y sale en la consulta."""
+    con_errata = SAMPLE.decode("utf-8").replace("0005 1332", "0005 1333").encode("utf-8")
+    resp = client.post("/documents", files={"file": ("errata.txt", io.BytesIO(con_errata))})
+    assert resp.status_code == 202
+    doc = client.get(f"/documents/{resp.json()['document_id']}").json()
+    assert doc["status"] == "needs_review"
+    assert doc["confidence"] == 0.9
+    assert doc["fields"]["iban"] == "ES9121000418450200051333"
+    assert "iban_is_whole" not in doc["fields"]
+    assert doc["validation"]["iban_errors"] == [
+        "El IBAN ES9121000418450200051333 no supera su control (modulo 97): "
+        "puede llevar una errata"
+    ]
+
+
 def test_autenticacion_por_api_key_cuando_esta_configurada(tmp_path):
     from fastapi.testclient import TestClient
 

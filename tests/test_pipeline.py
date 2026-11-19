@@ -41,6 +41,69 @@ def test_importes_incoherentes_bajan_confianza(sample_invoice_text):
     assert result["needs_review"] is True
 
 
+LINEA_DEL_IBAN = "IBAN: ES91 2100 0418 4502 0005 1332"
+
+
+def _factura_con(sample_invoice_text: str, linea: str) -> bytes:
+    """La factura de ejemplo con otra cosa en el sitio de su linea de IBAN."""
+    assert LINEA_DEL_IBAN in sample_invoice_text
+    return sample_invoice_text.replace(LINEA_DEL_IBAN, linea).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("linea", "iban"),
+    [
+        ("IBAN: ES91 2100 0418 4502 0005 1333", "ES9121000418450200051333"),
+        ("IBAN: ES9121000418450200051333", "ES9121000418450200051333"),
+        ("IBAN: DE89 3704 0044 0532 0130 01", "DE89370400440532013001"),
+    ],
+)
+def test_un_iban_que_no_valida_manda_la_factura_a_revision(sample_invoice_text, linea, iban):
+    """Con el resto correcto la confianza se queda en 0,9, por encima del umbral: la
+    factura pasaba sin revision con una cuenta a la que no se puede pagar."""
+    result = process_document("factura.txt", _factura_con(sample_invoice_text, linea))
+    assert result["fields"]["iban"] == iban
+    assert result["validation"]["iban_valid"] is False
+    assert result["validation"]["amounts_consistent"] is True
+    assert result["confidence"] == 0.9
+    assert result["needs_review"] is True
+    assert result["validation"]["iban_errors"] == [
+        f"El IBAN {iban} no supera su control (modulo 97): puede llevar una errata"
+    ]
+
+
+def test_un_iban_valido_o_ausente_no_cambia_nada(sample_invoice_text):
+    valido = process_document("factura.txt", sample_invoice_text.encode("utf-8"))
+    ausente = process_document("factura.txt", _factura_con(sample_invoice_text, "Pago en efectivo"))
+    assert valido["validation"]["iban_valid"] is True
+    assert ausente["fields"]["iban"] is None
+    assert "iban_valid" not in ausente["validation"]
+    for result in (valido, ausente):
+        assert result["confidence"] == 1.0
+        assert result["needs_review"] is False
+        assert "iban_errors" not in result["validation"]
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        "CUPS: ES0021000000123456AB",
+        "CUPS: ES0021000000123456AB\nIBAN: ES91 **** **** **** **** 1332",
+        "Ref. pedido: AB12 3456 7890 1234 5678",
+    ],
+)
+def test_un_codigo_que_no_es_un_iban_no_manda_la_factura_a_revision(sample_invoice_text, linea):
+    """Una factura sin IBAN, o con el IBAN enmascarado, trae otros codigos que se le
+    parecen, y el primero sale en `iban` como no valido. No es un IBAN con una errata:
+    si contara, una factura de la luz, que lleva siempre su CUPS, iria siempre a
+    revision. Sigue como estaba: marcado como no valido y con la confianza en 0,9."""
+    result = process_document("factura.txt", _factura_con(sample_invoice_text, linea))
+    assert result["validation"]["iban_valid"] is False
+    assert result["confidence"] == 0.9
+    assert result["needs_review"] is False
+    assert "iban_errors" not in result["validation"]
+
+
 def test_documento_pobre_necesita_revision():
     result = process_document("nota.txt", b"Nota interna sin datos fiscales relevantes")
     assert result["confidence"] < 0.5
