@@ -228,6 +228,65 @@ class TestInvoiceParser:
         assert fields.emitter_tax_id == "A58818501"
         assert fields.customer_tax_id == "B65410011"
 
+    @pytest.mark.parametrize(
+        "numero",
+        [
+            "2026-B-65410011",  # al final y con guion
+            "2026-B65410011",  # al final y seguido
+            "B-65410011-2026",  # al principio
+            "B65410011-2026",
+            "FA-B-65410011-01",  # en medio
+            "FA-B65410011-01",
+            "2026/B-65410011",
+        ],
+    )
+    def test_un_cif_dentro_del_numero_de_factura_no_es_un_nif(self, numero):
+        """Hay series que llevan dentro un CIF que valida. Solo se saltaba el numero
+        entero, asi que ese trozo salia como NIF del emisor y el del emisor de verdad
+        pasaba a ser el del cliente, que se perdia."""
+        texto = f"Factura nº {numero}\nCIF emisor: A58818501\nCliente NIF: 12345678Z"
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == numero
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id == "12345678Z"
+
+    @pytest.mark.parametrize("numero", ["2026-12345678-Z", "2026-12345678Z", "26-X-1234567-L"])
+    def test_un_nif_o_un_nie_dentro_del_numero_de_factura_tampoco(self, numero):
+        texto = f"Factura nº {numero}\nCIF emisor: A58818501\nCliente CIF: B65410011"
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == numero
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id == "B65410011"
+
+    def test_el_tramo_del_numero_se_encuentra_con_ligaduras_delante(self):
+        """El texto de un PDF trae ligaduras ("ﬁ" por "fi") y al pasarlo a mayusculas
+        cada una ocupa dos letras: el tramo del numero se corre un sitio por cada una."""
+        cabecera = " ".join(["Oﬁcina ﬁscal"] * 8)
+        texto = (
+            f"{cabecera}\nCIF emisor: A58818501\n"
+            "Factura nº 2026-B-65410011\nCliente NIF: 12345678Z"
+        )
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == "2026-B-65410011"
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id == "12345678Z"
+
+    def test_el_cif_del_numero_impreso_tambien_fuera_si_cuenta(self):
+        """Lo que se salta es el trozo del numero de factura, no el CIF alla donde este."""
+        texto = "Factura nº 2026-B-65410011\nCIF emisor: B65410011\nCliente NIF: 12345678Z"
+        fields = InvoiceParser().parse(texto)
+        assert fields.emitter_tax_id == "B65410011"
+        assert fields.customer_tax_id == "12345678Z"
+
+    def test_el_numero_de_factura_repetido_mas_abajo_tampoco_es_un_nif(self):
+        """El numero se repite en el pie o en la referencia de pago: por eso se sigue
+        saltando tambien por su valor, y no solo donde esta impreso tras "Factura"."""
+        texto = "Factura nº F20260147\nCIF: A58818501\nPagina 1 de 2 - Factura F20260147"
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == "F20260147"
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id is None
+
     def test_campos_separados_por_varios_espacios_y_saltos_de_linea(self):
         texto = (
             "Factura nº:\n\n   F-77\nSub   total:   100,00\n"

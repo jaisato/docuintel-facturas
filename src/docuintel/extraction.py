@@ -224,21 +224,36 @@ def _is_whole_iban(matched: str) -> bool:
     return first_block == 4 or first_block >= length
 
 
-def _tax_ids(text: str, invoice_number: str | None = None) -> list[str]:
+def _tax_ids(text: str, number_span: tuple[int, int] | None = None) -> list[str]:
     """Los NIF/NIE/CIF del texto, sin repetir, en orden y sin guiones.
 
     Sin el guion, "CIF: B-65410011" no se reconocia: faltaba el del emisor o, peor,
     el NIF del cliente, impreso seguido, pasaba a ser el del emisor y validaba. Con
     guion tambien se escriben numeros de factura o de pedido ("P-12345678"), asi que
     uno con guion solo cuenta si valida; uno seguido sale aunque no valide, como hasta
-    ahora, y lo marca el validador. El numero de la factura, que puede tener la forma
-    de un CIF y validar por casualidad ("F-20260147"), no es ninguno de los dos.
+    ahora, y lo marca el validador.
+
+    El numero de la factura (`number_span`, donde esta en `text`) no es ninguno de los
+    dos, aunque tenga la forma de un CIF y valide por casualidad ("F-20260147"), ni lo
+    es un trozo suyo ("2026-B-65410011": con saltar solo el numero entero, ese trozo
+    salia como NIF del emisor y el del emisor pasaba a ser el del cliente). Se salta lo
+    que cae en su tramo y, por su valor, el numero entero alla donde se repita, como
+    en el pie de pagina.
     """
-    skip = (invoice_number or "").upper().replace("-", "")
+    upper = text.upper()
+    skip, skip_start, skip_end = "", 0, 0
+    if number_span:
+        # El tramo, en `upper`: upper() alarga algunos caracteres (la ligadura "fi" de
+        # un PDF, U+FB01, pasa a "FI"), asi que las posiciones de `text` no valen tal cual.
+        number = text[number_span[0] : number_span[1]].upper()
+        skip_start = len(text[: number_span[0]].upper())
+        skip_end = skip_start + len(number)
+        skip = number.replace("-", "")
     tax_ids = []
-    for printed in re.findall(rf"\b{TAX_ID_PATTERN}\b", text.upper()):
+    for match in re.finditer(rf"\b{TAX_ID_PATTERN}\b", upper):
+        printed = match[0]
         tax_id = printed.replace("-", "")
-        if tax_id == skip:
+        if tax_id == skip or (match.start() < skip_end and match.end() > skip_start):
             continue
         if tax_id == printed or validate_tax_id(tax_id):
             tax_ids.append(tax_id)
@@ -256,8 +271,7 @@ class InvoiceParser:
         original = text
         text = _WHITESPACE_RUN.sub(" ", text)
         fields = InvoiceFields()
-        fields.invoice_number = self._search(
-            text,
+        number = re.search(
             # La fecha de la factura no es su numero: "Fecha factura: 15/06/2026" (o
             # "Vencimiento factura: ...") encima del numero salia como numero.
             r"(?<!fecha )(?<!fecha de )(?<!fecha de la )"
@@ -269,10 +283,13 @@ class InvoiceParser:
             r"(?![A-Z0-9\-/_]*[.,]\d)"
             # Con al menos un digito: "Factura simplificada/rectificativa" no es un numero
             r"((?=[A-Z0-9\-/_]*\d)[A-Z0-9][A-Z0-9\-/_]{1,24})",
+            text,
+            flags=re.IGNORECASE,
         )
+        fields.invoice_number = number[1] if number else None
         fields.issue_date = parse_date(text)
 
-        unique_ids = _tax_ids(text, fields.invoice_number)
+        unique_ids = _tax_ids(text, number.span(1) if number else None)
         if unique_ids:
             fields.emitter_tax_id = unique_ids[0]
         if len(unique_ids) > 1:
