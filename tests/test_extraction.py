@@ -443,6 +443,26 @@ def test_un_codigo_impreso_encima_del_iban_no_sale_en_su_lugar(encima, etiqueta)
     assert InvoiceParser().parse(texto).iban == "ES9121000418450200051332"
 
 
+def test_el_parser_dice_si_lo_que_sale_es_el_iban_de_la_factura():
+    """Lo que no valida puede ser el IBAN de la factura con una errata u otro codigo
+    que se le parece. Con la longitud no basta para distinguirlos: el CUPS pegado a la
+    palabra IBAN de la linea siguiente mide los 24 caracteres de un IBAN espanol."""
+    parse = InvoiceParser().parse
+    assert parse("IBAN: ES91 2100 0418 4502 0005 1332").iban_is_whole is True
+    con_errata = parse("IBAN: ES91 2100 0418 4502 0005 1333")
+    assert con_errata.iban == "ES9121000418450200051333"
+    assert con_errata.iban_is_whole is True
+    cups = parse("CUPS: ES0021000000123456AB")
+    assert cups.iban == "ES0021000000123456AB"
+    assert cups.iban_is_whole is False
+    pegado = parse("CUPS: ES0021000000123456AB\nIBAN: ES91 **** **** **** **** 1332")
+    assert len(pegado.iban) == 24
+    assert pegado.iban_is_whole is False
+    assert parse("Pago en efectivo").iban_is_whole is False
+    # No es un campo de la factura: no llega ni a la BD ni a la API.
+    assert "iban_is_whole" not in con_errata.to_dict()
+
+
 def test_un_codigo_corto_encima_y_un_iban_valido_debajo():
     """Lo de encima empieza como un IBAN espanol y se queda en 20 caracteres: no es un
     IBAN con una errata, es otro codigo. Se salta y sale el IBAN de debajo."""

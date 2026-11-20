@@ -45,10 +45,21 @@ def process_document(
     if amount_errors:
         checks["amount_errors"] = amount_errors
 
+    # El IBAN de la factura con una errata: de cuerpo entero y no valida. Lo que sale
+    # en `iban` sin ser un IBAN (el CUPS de una factura de la luz sin IBAN, un numero
+    # de pedido) tampoco valida, pero no es una errata y no cuenta aqui.
+    iban_errata = fields.iban_is_whole and not checks.get("iban_valid", True)
+    if iban_errata:
+        checks["iban_errors"] = [
+            f"El IBAN {fields.iban} no supera su control (modulo 97): puede llevar una errata"
+        ]
+
     confidence = _confidence(fields.to_dict(), checks)
     # Regla de negocio: una factura con importes incoherentes SIEMPRE pasa a
     # revision humana, aunque el resto de campos y validaciones sean correctos.
-    needs_review = confidence < 0.8 or not amounts_ok
+    # Lo mismo con el IBAN: con el resto correcto la confianza se quedaba en 0,9 y
+    # la factura pasaba sin revision con una cuenta a la que no se puede pagar.
+    needs_review = confidence < 0.8 or not amounts_ok or iban_errata
     return {
         "raw_text": text,
         "fields": fields.to_dict(),
