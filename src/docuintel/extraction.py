@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass
+from datetime import date
 
-from docuintel.validators import IBAN_LENGTHS, validate_iban
+from docuintel.validators import IBAN_LENGTHS, validate_iban, validate_tax_id
 
 MONTHS_ES = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
@@ -18,7 +19,10 @@ MONTHS_ES = {
     "noviembre": 11, "diciembre": 12,
 }
 
-TAX_ID_PATTERN = r"(?:[A-HJNP-SUW]\d{7}[0-9A-J]|\d{8}[A-Z]|[XYZ]\d{7}[A-Z])"
+# NIF, NIE o CIF, seguidos o con el guion con el que muchas facturas los imprimen: tras
+# la letra de un CIF o de un NIE, o antes de la letra de control de un NIF o un NIE
+# ("B-65410011", "12345678-Z", "X-1234567-L").
+TAX_ID_PATTERN = r"(?:[A-HJNP-SUW]-?\d{7}[0-9A-J]|\d{8}-?[A-Z]|[XYZ]-?\d{7}-?[A-Z])"
 
 
 @dataclass
@@ -37,10 +41,21 @@ class InvoiceFields:
         return asdict(self)
 
 
+# Un importe sin decimales con separador de miles: "6.050", "1.234.567" o "1,234".
+# Un solo tipo de separador, siempre seguido de tres digitos justos, y delante de uno
+# a tres que no empiezan por cero ("0,125" si es un decimal). Leido como decimal,
+# "Total: 6.050 €" eran 6,05 €, y con la base y la cuota leidas igual (5,00 y 1,05)
+# las cuentas cuadraban: la factura pasaba sin revision con importes mil veces menores.
+_THOUSANDS_ONLY = re.compile(r"-?[1-9]\d{0,2}([.,])\d{3}(?:\1\d{3})*")
+
+
 def parse_amount(raw: str) -> float | None:
-    """Convierte '1.234,56', '1,234.56' o '1234.56' a float."""
+    """Convierte '1.234,56', '1,234.56', '1234.56' o '6.050' a float."""
     value = raw.strip().replace("€", "").replace("EUR", "").strip()
     value = re.sub(r"[^\d.,-]", "", value)
+    # Un punto o una coma al final es puntuacion ("Total: 121,00."), no un separador:
+    # con el, "121,00." se leia en formato anglosajon como 12100.
+    value = value.rstrip(".,")
     if not value:
         return None
     if "," in value and "." in value:
@@ -48,6 +63,8 @@ def parse_amount(raw: str) -> float | None:
             value = value.replace(".", "").replace(",", ".")
         else:  # formato anglosajon 1,234.56
             value = value.replace(",", "")
+    elif _THOUSANDS_ONLY.fullmatch(value):
+        value = value.replace(".", "").replace(",", "")
     elif "," in value:
         value = value.replace(",", ".")
     try:
@@ -56,20 +73,34 @@ def parse_amount(raw: str) -> float | None:
         return None
 
 
+_NUMERIC_DATE = re.compile(r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})\b")
+_LONG_DATE = re.compile(r"\b(\d{1,2})\s+de\s+([a-zA-Z]+)\s+de\s+(\d{4})\b", re.IGNORECASE)
+
+
+def _iso_date(year: int, month: int, day: int) -> str | None:
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
 def parse_date(text: str) -> str | None:
-    """Devuelve la primera fecha encontrada en formato ISO."""
-    match = re.search(r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})\b", text)
-    if match:
-        day, month, year = int(match[1]), int(match[2]), int(match[3])
-        if 1 <= day <= 31 and 1 <= month <= 12:
-            return f"{year:04d}-{month:02d}-{day:02d}"
-    match = re.search(
-        r"\b(\d{1,2})\s+de\s+([a-zA-Z]+)\s+de\s+(\d{4})\b", text, flags=re.IGNORECASE
-    )
-    if match:
-        month_number = MONTHS_ES.get(match[2].lower())
-        if month_number:
-            return f"{int(match[3]):04d}-{month_number:02d}-{int(match[1]):02d}"
+    """Devuelve la primera fecha valida encontrada en formato ISO (antes las numericas).
+
+    Una fecha que no existe se salta y se sigue buscando: antes salia tal cual
+    ("31/02/2026" daba "2026-02-31", que no es una fecha ISO) o, si no pasaba la
+    comprobacion de rangos, se dejaba de buscar en ese formato aunque hubiera otra
+    fecha valida mas abajo.
+    """
+    for match in _NUMERIC_DATE.finditer(text):
+        iso = _iso_date(int(match[3]), int(match[2]), int(match[1]))
+        if iso:
+            return iso
+    for match in _LONG_DATE.finditer(text):
+        month = MONTHS_ES.get(match[2].lower())
+        iso = _iso_date(int(match[3]), month, int(match[1])) if month else None
+        if iso:
+            return iso
     return None
 
 
@@ -193,6 +224,42 @@ def _is_whole_iban(matched: str) -> bool:
     return first_block == 4 or first_block >= length
 
 
+def _tax_ids(text: str, number_span: tuple[int, int] | None = None) -> list[str]:
+    """Los NIF/NIE/CIF del texto, sin repetir, en orden y sin guiones.
+
+    Sin el guion, "CIF: B-65410011" no se reconocia: faltaba el del emisor o, peor,
+    el NIF del cliente, impreso seguido, pasaba a ser el del emisor y validaba. Con
+    guion tambien se escriben numeros de factura o de pedido ("P-12345678"), asi que
+    uno con guion solo cuenta si valida; uno seguido sale aunque no valide, como hasta
+    ahora, y lo marca el validador.
+
+    El numero de la factura (`number_span`, donde esta en `text`) no es ninguno de los
+    dos, aunque tenga la forma de un CIF y valide por casualidad ("F-20260147"), ni lo
+    es un trozo suyo ("2026-B-65410011": con saltar solo el numero entero, ese trozo
+    salia como NIF del emisor y el del emisor pasaba a ser el del cliente). Se salta lo
+    que cae en su tramo y, por su valor, el numero entero alla donde se repita, como
+    en el pie de pagina.
+    """
+    upper = text.upper()
+    skip, skip_start, skip_end = "", 0, 0
+    if number_span:
+        # El tramo, en `upper`: upper() alarga algunos caracteres (la ligadura "fi" de
+        # un PDF, U+FB01, pasa a "FI"), asi que las posiciones de `text` no valen tal cual.
+        number = text[number_span[0] : number_span[1]].upper()
+        skip_start = len(text[: number_span[0]].upper())
+        skip_end = skip_start + len(number)
+        skip = number.replace("-", "")
+    tax_ids = []
+    for match in re.finditer(rf"\b{TAX_ID_PATTERN}\b", upper):
+        printed = match[0]
+        tax_id = printed.replace("-", "")
+        if tax_id == skip or (match.start() < skip_end and match.end() > skip_start):
+            continue
+        if tax_id == printed or validate_tax_id(tax_id):
+            tax_ids.append(tax_id)
+    return list(dict.fromkeys(tax_ids))
+
+
 class InvoiceParser:
     def parse(self, text: str) -> InvoiceFields:
         # Los patrones encadenan `\s*`, `[:\s]` y `\s*`: ante una tira larga de
@@ -204,17 +271,25 @@ class InvoiceParser:
         original = text
         text = _WHITESPACE_RUN.sub(" ", text)
         fields = InvoiceFields()
-        fields.invoice_number = self._search(
-            text,
-            # Con al menos un digito: "Factura simplificada/rectificativa" no es un numero
+        number = re.search(
+            # La fecha de la factura no es su numero: "Fecha factura: 15/06/2026" (o
+            # "Vencimiento factura: ...") encima del numero salia como numero.
+            r"(?<!fecha )(?<!fecha de )(?<!fecha de la )"
             r"(?:factura(?:\s+(?:simplificada|rectificativa|proforma))?|invoice)"
-            r"\s*(?:n[ºo°.:]*|num\.?:?|numero:?|#)?\s*[:\s]\s*"
+            # "número" y "núm." con su tilde, como se escriben.
+            r"\s*(?:n[ºo°.:]*|n[uú]m\.?:?|n[uú]mero:?|#)?\s*[:\s]\s*"
+            r"(?!\d{1,2}[/\-]\d{1,2}[/\-]\d{2}(?:\d{2})?(?![A-Z0-9\-/_]))"
+            # Ni un importe: de "Total factura: 121,00" salia "121".
+            r"(?![A-Z0-9\-/_]*[.,]\d)"
+            # Con al menos un digito: "Factura simplificada/rectificativa" no es un numero
             r"((?=[A-Z0-9\-/_]*\d)[A-Z0-9][A-Z0-9\-/_]{1,24})",
+            text,
+            flags=re.IGNORECASE,
         )
+        fields.invoice_number = number[1] if number else None
         fields.issue_date = parse_date(text)
 
-        tax_ids = re.findall(rf"\b{TAX_ID_PATTERN}\b", text.upper())
-        unique_ids = list(dict.fromkeys(tax_ids))
+        unique_ids = _tax_ids(text, number.span(1) if number else None)
         if unique_ids:
             fields.emitter_tax_id = unique_ids[0]
         if len(unique_ids) > 1:
@@ -225,12 +300,15 @@ class InvoiceParser:
             base_raw = self._search(text, rf"\bsub[\s-]?total\s*[:\s]\s*{AMOUNT}")
         fields.base_amount = parse_amount(base_raw) if base_raw else None
 
-        rate_raw = self._search(text, r"IVA\s*[:(]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
+        # "IVA" como palabra: sin el \b casaba al final de "activa", "alternativa" o
+        # "definitiva", y en una factura de la luz "Energia activa: 350 kWh" salia
+        # como cuota de IVA.
+        rate_raw = self._search(text, r"\bIVA\s*[:(]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
         fields.tax_rate = parse_amount(rate_raw) if rate_raw else None
 
         tax_raw = self._search(
             text,
-            rf"(?:cuota\s+)?IVA(?:\s*\(?\s*\d{{1,2}}(?:[.,]\d{{1,2}})?\s*%\s*\)?)?\s*[:\s]\s*"
+            rf"\b(?:cuota\s+)?IVA(?:\s*\(?\s*\d{{1,2}}(?:[.,]\d{{1,2}})?\s*%\s*\)?)?\s*[:\s]\s*"
             rf"{AMOUNT}{NOT_PERCENT}",
         )
         fields.tax_amount = parse_amount(tax_raw) if tax_raw else None

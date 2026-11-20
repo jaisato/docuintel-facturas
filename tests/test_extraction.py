@@ -17,6 +17,36 @@ class TestParseAmount:
     def test_invalido(self):
         assert parse_amount("abc") is None
 
+    @pytest.mark.parametrize(
+        ("impreso", "importe"),
+        [
+            ("6.050 €", 6050.0),
+            ("1.234.567", 1234567.0),
+            ("1,234", 1234.0),
+            ("1,234,567", 1234567.0),
+        ],
+    )
+    def test_separador_de_miles_sin_decimales(self, impreso, importe):
+        """Un solo separador seguido de tres digitos es el de miles: ningun importe
+        lleva tres decimales. Antes "6.050 €" eran 6,05 y "1.234.567" no se leia."""
+        assert parse_amount(impreso) == importe
+
+    @pytest.mark.parametrize(
+        ("impreso", "importe"),
+        [("12,50", 12.5), ("1.5", 1.5), ("0,125", 0.12), ("1234.56", 1234.56)],
+    )
+    def test_los_decimales_siguen_siendo_decimales(self, impreso, importe):
+        assert parse_amount(impreso) == importe
+
+    @pytest.mark.parametrize(
+        ("impreso", "importe"),
+        [("121,00.", 121.0), ("1.210,00.", 1210.0), ("6.050,", 6050.0)],
+    )
+    def test_la_puntuacion_detras_del_importe_no_es_un_separador(self, impreso, importe):
+        """Con el punto final, "121,00." se leia en formato anglosajon como 12100 y
+        "1.210,00." no se leia."""
+        assert parse_amount(impreso) == importe
+
 
 class TestParseDate:
     def test_dd_mm_yyyy(self):
@@ -30,6 +60,27 @@ class TestParseDate:
 
     def test_sin_fecha(self):
         assert parse_date("sin fechas aqui") is None
+
+    @pytest.mark.parametrize(
+        "texto", ["31/02/2026", "29/02/2025", "45 de julio de 2026", "31 de abril de 2026"]
+    )
+    def test_una_fecha_que_no_existe_no_sale(self, texto):
+        """Salia tal cual: "31/02/2026" daba "2026-02-31", que no es una fecha ISO."""
+        assert parse_date(texto) is None
+
+    def test_el_29_de_febrero_de_un_bisiesto_si_existe(self):
+        assert parse_date("29/02/2024") == "2024-02-29"
+
+    @pytest.mark.parametrize(
+        "texto",
+        [
+            "Ref. 45/12/2026\nFecha: 15/06/2026",
+            "Lote 99 de julio de 2026, emitida el 15 de junio de 2026",
+        ],
+    )
+    def test_tras_una_fecha_imposible_se_sigue_buscando(self, texto):
+        """Si la primera no pasaba la comprobacion se dejaba de buscar en su formato."""
+        assert parse_date(texto) == "2026-06-15"
 
 
 class TestInvoiceParser:
@@ -81,6 +132,30 @@ class TestInvoiceParser:
         assert fields.tax_rate == 21.0
         assert fields.tax_amount == 210.0
 
+    def test_importes_sin_decimales_con_separador_de_miles(self):
+        """Leidos como decimales (5,00 + 1,05 = 6,05) las cuentas cuadraban y la factura
+        pasaba sin revision con importes mil veces menores."""
+        texto = "Base imponible: 5.000 €\nIVA (21%): 1.050 €\nTotal: 6.050 €\n"
+        fields = InvoiceParser().parse(texto)
+        assert fields.base_amount == 5000.0
+        assert fields.tax_amount == 1050.0
+        assert fields.total_amount == 6050.0
+
+    def test_iva_solo_como_palabra(self):
+        """Palabras como "activa", "alternativa" o "definitiva" acaban en "iva": sin el
+        limite de palabra el consumo de una factura de la luz salia como cuota de IVA y
+        el descuento de una tarifa como su tipo."""
+        texto = (
+            "Energia activa: 350 kWh\n"
+            "Tarifa alternativa 10% dto.\n"
+            "Base imponible: 100,00 €\n"
+            "IVA (21%): 21,00 €\n"
+            "Total: 121,00 €\n"
+        )
+        fields = InvoiceParser().parse(texto)
+        assert fields.tax_rate == 21.0
+        assert fields.tax_amount == 21.0
+
     def test_total_a_pagar_e_iva_incluido(self):
         a_pagar = InvoiceParser().parse("Subtotal: 100,00\nIVA (21%): 21,00\nTotal a pagar: 121,00")
         assert a_pagar.total_amount == 121.0
@@ -91,6 +166,126 @@ class TestInvoiceParser:
         assert InvoiceParser().parse("Factura simplificada\nTotal: 5,00").invoice_number is None
         simplificada = InvoiceParser().parse("Factura simplificada nº: FS-0012\nTotal: 5,00")
         assert simplificada.invoice_number == "FS-0012"
+
+    @pytest.mark.parametrize(
+        "texto",
+        [
+            "Factura número: 2026-01",
+            "FACTURA NÚMERO 2026-01",
+            "Factura núm. 2026-01",
+            "Factura Núm.: 2026-01",
+        ],
+    )
+    def test_numero_y_num_con_tilde(self, texto):
+        """Solo se aceptaban "numero" y "num." sin tilde: con ella no salia numero."""
+        assert InvoiceParser().parse(texto).invoice_number == "2026-01"
+
+    @pytest.mark.parametrize(
+        "encima",
+        [
+            "Fecha factura: 15/06/2026",
+            "Fecha de factura: 15 de junio de 2026",
+            "Vencimiento factura: 15-07-26",
+        ],
+    )
+    def test_la_fecha_de_la_factura_no_es_su_numero(self, encima):
+        texto = f"{encima}\nNúmero factura: F-2026-001\nTotal: 121,00"
+        assert InvoiceParser().parse(texto).invoice_number == "F-2026-001"
+
+    def test_el_total_de_la_factura_no_es_su_numero(self):
+        """De "Total factura: 121,00" salia "121" como numero de factura."""
+        assert InvoiceParser().parse("Total factura: 121,00 €").invoice_number is None
+
+    @pytest.mark.parametrize(
+        ("impreso", "nif"),
+        [
+            ("CIF: B-65410011", "B65410011"),
+            ("NIF: 12345678-Z", "12345678Z"),
+            ("NIE: X-1234567-L", "X1234567L"),
+        ],
+    )
+    def test_nif_nie_y_cif_con_guion(self, impreso, nif):
+        """Con el guion con el que muchas facturas los imprimen no se reconocian."""
+        assert InvoiceParser().parse(impreso).emitter_tax_id == nif
+
+    def test_el_cif_del_emisor_con_guion_no_lo_tapa_el_nif_del_cliente(self):
+        """Sin reconocer el del emisor, el NIF del cliente pasaba a ser el del emisor."""
+        fields = InvoiceParser().parse("Emisor CIF: B-65410011\nCliente NIF: 12345678Z")
+        assert fields.emitter_tax_id == "B65410011"
+        assert fields.customer_tax_id == "12345678Z"
+
+    def test_un_codigo_con_guion_que_no_valida_no_es_un_nif(self):
+        fields = InvoiceParser().parse("Pedido: B-65410012\nCIF: A58818501")
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id is None
+
+    @pytest.mark.parametrize("numero", ["F-20260147", "F20260147"])
+    def test_el_numero_de_factura_no_es_un_nif(self, numero):
+        """El numero "F20260147" tiene la forma de un CIF y su digito de control cuadra."""
+        texto = f"Factura nº {numero}\nCIF: A58818501\nCliente: B-65410011"
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == numero
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id == "B65410011"
+
+    @pytest.mark.parametrize(
+        "numero",
+        [
+            "2026-B-65410011",  # al final y con guion
+            "2026-B65410011",  # al final y seguido
+            "B-65410011-2026",  # al principio
+            "B65410011-2026",
+            "FA-B-65410011-01",  # en medio
+            "FA-B65410011-01",
+            "2026/B-65410011",
+        ],
+    )
+    def test_un_cif_dentro_del_numero_de_factura_no_es_un_nif(self, numero):
+        """Hay series que llevan dentro un CIF que valida. Solo se saltaba el numero
+        entero, asi que ese trozo salia como NIF del emisor y el del emisor de verdad
+        pasaba a ser el del cliente, que se perdia."""
+        texto = f"Factura nº {numero}\nCIF emisor: A58818501\nCliente NIF: 12345678Z"
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == numero
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id == "12345678Z"
+
+    @pytest.mark.parametrize("numero", ["2026-12345678-Z", "2026-12345678Z", "26-X-1234567-L"])
+    def test_un_nif_o_un_nie_dentro_del_numero_de_factura_tampoco(self, numero):
+        texto = f"Factura nº {numero}\nCIF emisor: A58818501\nCliente CIF: B65410011"
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == numero
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id == "B65410011"
+
+    def test_el_tramo_del_numero_se_encuentra_con_ligaduras_delante(self):
+        """El texto de un PDF trae ligaduras ("ﬁ" por "fi") y al pasarlo a mayusculas
+        cada una ocupa dos letras: el tramo del numero se corre un sitio por cada una."""
+        cabecera = " ".join(["Oﬁcina ﬁscal"] * 8)
+        texto = (
+            f"{cabecera}\nCIF emisor: A58818501\n"
+            "Factura nº 2026-B-65410011\nCliente NIF: 12345678Z"
+        )
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == "2026-B-65410011"
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id == "12345678Z"
+
+    def test_el_cif_del_numero_impreso_tambien_fuera_si_cuenta(self):
+        """Lo que se salta es el trozo del numero de factura, no el CIF alla donde este."""
+        texto = "Factura nº 2026-B-65410011\nCIF emisor: B65410011\nCliente NIF: 12345678Z"
+        fields = InvoiceParser().parse(texto)
+        assert fields.emitter_tax_id == "B65410011"
+        assert fields.customer_tax_id == "12345678Z"
+
+    def test_el_numero_de_factura_repetido_mas_abajo_tampoco_es_un_nif(self):
+        """El numero se repite en el pie o en la referencia de pago: por eso se sigue
+        saltando tambien por su valor, y no solo donde esta impreso tras "Factura"."""
+        texto = "Factura nº F20260147\nCIF: A58818501\nPagina 1 de 2 - Factura F20260147"
+        fields = InvoiceParser().parse(texto)
+        assert fields.invoice_number == "F20260147"
+        assert fields.emitter_tax_id == "A58818501"
+        assert fields.customer_tax_id is None
 
     def test_campos_separados_por_varios_espacios_y_saltos_de_linea(self):
         texto = (

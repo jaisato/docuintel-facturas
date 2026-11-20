@@ -10,7 +10,7 @@ Servicio de **procesamiento inteligente de documentos** que recibe facturas (PDF
 
 1. **Ingesta vía API** (`POST /documents`): el fichero se persiste y el procesado se **encola en Celery** (respuesta inmediata `202 Accepted`).
 2. **Extracción de texto por formato**: PDF nativo → `pypdf`; PDF escaneado o imagen → **Tesseract OCR** (modelo español); `.txt` directo (útil para demos).
-3. **Parsing de campos** con reglas robustas a formatos españoles: nº de factura, fecha (incluye "15 de julio de 2026"), NIF/CIF de emisor y cliente, base imponible, tipo y cuota de IVA, total e IBAN (el de cualquier país del registro de IBAN, impreso seguido o en grupos de cuatro; un código más corto impreso encima, como el CUPS de una factura de la luz, se salta; un IBAN de cuerpo entero que no valida sale tal cual, marcado como no válido, y no se cambia por otro que valide más abajo). Importes en formato `1.234,56 €` o `1,234.56`.
+3. **Parsing de campos** con reglas robustas a formatos españoles: nº de factura (sin confundirlo con la fecha o el total de la factura), fecha (incluye "15 de julio de 2026"; una fecha que no existe, como el 31/02, se salta), NIF/CIF de emisor y cliente (seguidos o con guion, `B-65410011`; con guion solo si validan), base imponible, tipo y cuota de IVA, total e IBAN (el de cualquier país del registro de IBAN, impreso seguido o en grupos de cuatro; un código más corto impreso encima, como el CUPS de una factura de la luz, se salta; un IBAN de cuerpo entero que no valida sale tal cual, marcado como no válido, y no se cambia por otro que valide más abajo). Importes en formato `1.234,56 €`, `1,234.56` o, sin decimales, `6.050 €` (un separador seguido de tres dígitos es el de miles).
 4. **Validación de negocio**: dígito de control de NIF/NIE/CIF, checksum IBAN (mod-97) y longitud del IBAN de su país, y `base + IVA = total` con tolerancia de céntimos.
 5. **Confianza y triaje**: score [0-1] combinando completitud (60 %) y validaciones (40 %); si `< 0.8` → `needs_review`.
 6. **Consulta de resultados**: `GET /documents/{id}` (estado + campos + validaciones), listados filtrables y `/stats`.
@@ -97,7 +97,8 @@ Guía completa: [`deploy/DESPLIEGUE_NETCUP.md`](deploy/DESPLIEGUE_NETCUP.md). Re
 
 - Workers con `acks_late` + reintentos: un documento no se pierde si el worker cae. Si el proceso
   que lo procesaba muere (OOM, SIGKILL) o agota el límite duro de Celery, la señal `task_failure`
-  lo deja en `error` en vez de en `processing` para siempre.
+  lo deja en `error` en vez de en `processing` para siempre. Un fallo de la BD en el worker
+  (Postgres reiniciándose) se reintenta dos veces, tras esperar 5 y 10 s, antes de darlo por fallido.
 - Validación estricta de formato/tamaño antes de tocar disco; contenedores non-root. El límite de
   `DOCU_MAX_UPLOAD_MB` se aplica al cuerpo de la petición antes de parsear el multipart: un
   `Content-Length` mayor es un 413 sin leer nada, y sin él (chunked) se corta al pasarse.
