@@ -381,6 +381,63 @@ def test_ocr_de_imagen_rechaza_las_que_pillow_solo_avisa(monkeypatch):
     assert public_error(info.value) == "Imagen demasiado grande"
 
 
+def _foto(formato, orientacion=None):
+    """Una «foto» de 40 x 20 pixeles con un punto negro arriba a la izquierda y, si se
+    da, la orientacion EXIF con la que la guarda la camara de un movil."""
+    import io
+
+    from PIL import Image
+
+    imagen = Image.new("L", (40, 20), color=255)
+    imagen.putpixel((0, 0), 0)
+    exif = Image.Exif()
+    if orientacion:
+        exif[0x0112] = orientacion
+    buf = io.BytesIO()
+    imagen.save(buf, format=formato, exif=exif)
+    return buf.getvalue()
+
+
+def _tesseract_que_mira(monkeypatch) -> list:
+    """Sustituye pytesseract por uno que guarda una copia de cada imagen que recibe."""
+    import sys
+    import types
+
+    vistas = []
+
+    def image_to_string(imagen, **kwargs):
+        vistas.append(imagen.copy())
+        return ""
+
+    monkeypatch.setitem(
+        sys.modules, "pytesseract", types.SimpleNamespace(image_to_string=image_to_string)
+    )
+    return vistas
+
+
+@pytest.mark.parametrize(
+    ("orientacion", "tamano", "punto"),
+    # 6: tomada en vertical, se ve derecha girandola 90 grados a la derecha; 8, a la
+    # izquierda; 3, boca abajo. 1 o sin etiqueta: tal cual.
+    [(6, (20, 40), (19, 0)), (8, (20, 40), (0, 39)), (3, (40, 20), (39, 19)),
+     (1, (40, 20), (0, 0)), (None, (40, 20), (0, 0))],
+)
+@pytest.mark.parametrize("formato", ["JPEG", "PNG", "TIFF"])
+def test_la_foto_de_una_factura_llega_derecha_a_tesseract(
+    monkeypatch, formato, orientacion, tamano, punto
+):
+    """pytesseract vuelve a guardar la imagen sin su EXIF: la foto de un movil (pixeles
+    del sensor y orientacion en la etiqueta) le llegaba tumbada a tesseract."""
+    from docuintel import ocr
+
+    vistas = _tesseract_que_mira(monkeypatch)
+    ocr.extract_text(f"foto.{formato.lower()}", _foto(formato, orientacion))
+    assert len(vistas) == 1
+    assert vistas[0].size == tamano
+    # El punto negro donde se ve en un visor (el JPEG mueve un poco los valores)
+    assert vistas[0].getpixel(punto) < 128
+
+
 def test_extraccion_de_texto_de_pdf_limita_las_paginas(monkeypatch):
     import io
 

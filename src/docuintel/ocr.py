@@ -195,7 +195,7 @@ def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
 
 
 def _ocr_image(content: bytes, language: str) -> str:
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     image = Image.open(io.BytesIO(content), formats=IMAGE_FORMATS)
     # Pillow solo avisa entre MAX_IMAGE_PIXELS y el doble (89 a 179 Mpx): una
@@ -204,4 +204,9 @@ def _ocr_image(content: bytes, language: str) -> str:
         raise Image.DecompressionBombError(
             f"Imagen de {image.width}x{image.height} pixeles: demasiado grande"
         )
+    # La foto de una factura hecha con el movil guarda los pixeles como los da el
+    # sensor y la orientacion en la etiqueta EXIF: un visor la muestra derecha, pero
+    # pytesseract la vuelve a guardar sin EXIF y tesseract (que no detecta el giro
+    # por defecto) la leia tumbada. Se gira aqui, sobre la misma imagen.
+    ImageOps.exif_transpose(image, in_place=True)
     return _tesseract(image, language)
