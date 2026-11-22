@@ -128,6 +128,79 @@ def _pdf_en_blanco(*tamanos):
     return buf.getvalue()
 
 
+def _pdf_con_texto(texto: str, algoritmo: str | None = None, contrasena: str = "") -> bytes:
+    """Un PDF de una pagina con `texto` en Helvetica, una linea por renglon.
+
+    Con `algoritmo` sale cifrado como los que generan muchos programas de facturacion:
+    sin contrasena de apertura (`contrasena` vacia), solo con la de propietario, que
+    impide editarlo; cualquier visor lo abre sin pedir nada.
+    """
+    import io
+
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    pagina = writer.add_blank_page(width=595, height=842)
+    fuente = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    pagina[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): fuente})}
+    )
+    renglones = []
+    for linea in texto.splitlines():
+        escapada = linea.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        renglones.append(f"({escapada}) Tj 0 -14 Td")
+    contenido = DecodedStreamObject()
+    contenido.set_data(f"BT /F1 11 Tf 72 790 Td {' '.join(renglones)} ET".encode("latin-1"))
+    pagina.replace_contents(contenido)
+    if algoritmo:
+        writer.encrypt(
+            user_password=contrasena, owner_password="propietario", algorithm=algoritmo
+        )
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+FACTURA_EN_PDF = """ACME CONSULTORIA TECNOLOGICA S.A.
+CIF: A58818501
+FACTURA No: 2026-0147
+Fecha de emision: 15/06/2026
+NIF Cliente: B65410011
+Base imponible: 5.000,00 EUR
+IVA (21%): 1.050,00 EUR
+TOTAL FACTURA: 6.050,00 EUR
+IBAN: ES91 2100 0418 4502 0005 1332"""
+
+
+@pytest.mark.parametrize("algoritmo", [None, "RC4-128", "AES-128", "AES-256"])
+def test_un_pdf_cifrado_sin_contrasena_de_apertura_se_lee(algoritmo):
+    """Los cifrados con AES salian con «Error interno procesando el documento»: pypdf
+    necesita cryptography para descifrarlos (DependencyError) y no estaba instalada.
+    Solo los RC4, mas antiguos, se leian."""
+    result = process_document("factura.pdf", _pdf_con_texto(FACTURA_EN_PDF, algoritmo))
+    assert result["fields"]["invoice_number"] == "2026-0147"
+    assert result["fields"]["total_amount"] == 6050.0
+    assert result["fields"]["iban"] == "ES9121000418450200051332"
+    assert result["needs_review"] is False
+
+
+@pytest.mark.parametrize("algoritmo", ["RC4-128", "AES-256"])
+def test_un_pdf_con_contrasena_de_apertura_dice_que_esta_cifrado(algoritmo):
+    from docuintel.processing import public_error
+
+    pdf = _pdf_con_texto(FACTURA_EN_PDF, algoritmo, contrasena="secreta")
+    with pytest.raises(Exception) as info:
+        process_document("factura.pdf", pdf)
+    assert public_error(info.value) == "PDF cifrado: no se puede extraer el texto"
+
+
 def _ocr_simulado(monkeypatch, tamanos=None, consultas=None):
     """pdfinfo, pdftoppm y pytesseract de mentira: registran cada llamada.
 
