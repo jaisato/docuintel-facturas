@@ -9,6 +9,9 @@ from docuintel.ocr import extract_text
 from docuintel.validators import validate_amounts, validate_iban, validate_tax_id
 
 CORE_FIELDS = ["invoice_number", "issue_date", "emitter_tax_id", "base_amount", "total_amount"]
+# Los que identifican la factura: sin ellos no se puede registrar (libro de facturas
+# recibidas, SII). Que falte la base o el total ya la manda a revision validate_amounts.
+IDENTIFICATION_FIELDS = ["invoice_number", "issue_date", "emitter_tax_id"]
 
 
 def process_document(
@@ -54,12 +57,29 @@ def process_document(
             f"El IBAN {fields.iban} no supera su control (modulo 97): puede llevar una errata"
         ]
 
+    # Con un solo campo de los cinco ausente, o una sola validacion fallida, la confianza
+    # no baja de 0,88 (0,867 con un NIF que no valida): por encima del umbral, la
+    # factura pasaba sin revision sin numero, sin fecha o con un emisor que no existe.
+    missing = [name for name in IDENTIFICATION_FIELDS if getattr(fields, name) is None]
+    if missing:
+        checks["missing_fields"] = missing
+    emitter_invalid = checks.get("emitter_tax_id_valid") is False
+    if emitter_invalid:
+        checks["tax_id_errors"] = [
+            f"El NIF del emisor {fields.emitter_tax_id} no supera su control: "
+            "puede llevar una errata"
+        ]
+
     confidence = _confidence(fields.to_dict(), checks)
     # Regla de negocio: una factura con importes incoherentes SIEMPRE pasa a
     # revision humana, aunque el resto de campos y validaciones sean correctos.
     # Lo mismo con el IBAN: con el resto correcto la confianza se quedaba en 0,9 y
-    # la factura pasaba sin revision con una cuenta a la que no se puede pagar.
-    needs_review = confidence < 0.8 or not amounts_ok or iban_errata
+    # la factura pasaba sin revision con una cuenta a la que no se puede pagar. Y con
+    # la que no se puede registrar: sin numero, fecha o NIF del emisor, o con un NIF
+    # del emisor que no valida. El del cliente es el de quien la recibe, que ya lo sabe.
+    needs_review = (
+        confidence < 0.8 or not amounts_ok or iban_errata or bool(missing) or emitter_invalid
+    )
     return {
         "raw_text": text,
         "fields": fields.to_dict(),

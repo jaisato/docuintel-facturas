@@ -104,6 +104,51 @@ def test_un_codigo_que_no_es_un_iban_no_manda_la_factura_a_revision(sample_invoi
     assert "iban_errors" not in result["validation"]
 
 
+@pytest.mark.parametrize(
+    ("quitar", "falta"),
+    [
+        (["FACTURA Nº: 2026-0147"], "invoice_number"),
+        # Sin la fecha de emision saldria el vencimiento: se quitan las dos
+        (["Fecha de emision: 15/06/2026", "Vencimiento: 15 de julio de 2026"], "issue_date"),
+        # Sin el CIF del emisor el NIF del cliente pasaria a ser el del emisor
+        (["CIF: A58818501", "NIF Cliente: B65410011"], "emitter_tax_id"),
+    ],
+)
+def test_sin_numero_fecha_o_nif_del_emisor_va_a_revision(sample_invoice_text, quitar, falta):
+    """Con un solo campo ausente la confianza se quedaba en 0,88, por encima del umbral:
+    la factura pasaba sin revision y sin un dato sin el que no se puede registrar."""
+    factura = sample_invoice_text
+    for linea in quitar:
+        assert linea in factura
+        factura = factura.replace(linea, "")
+    result = process_document("factura.txt", factura.encode("utf-8"))
+    assert result["fields"][falta] is None
+    assert result["confidence"] == 0.88
+    assert result["needs_review"] is True
+    assert result["validation"]["missing_fields"] == [falta]
+
+
+def test_un_nif_del_emisor_que_no_valida_manda_la_factura_a_revision(sample_invoice_text):
+    factura = sample_invoice_text.replace("CIF: A58818501", "CIF: A58818502")
+    result = process_document("factura.txt", factura.encode("utf-8"))
+    assert result["validation"]["emitter_tax_id_valid"] is False
+    assert result["confidence"] == 0.9
+    assert result["needs_review"] is True
+    assert result["validation"]["tax_id_errors"] == [
+        "El NIF del emisor A58818502 no supera su control: puede llevar una errata"
+    ]
+
+
+def test_el_nif_del_cliente_que_no_valida_no_la_fuerza(sample_invoice_text):
+    """El cliente es quien recibe la factura: su NIF lo conoce sin leerlo de ella."""
+    factura = sample_invoice_text.replace("B65410011", "B65410012")
+    result = process_document("factura.txt", factura.encode("utf-8"))
+    assert result["validation"]["customer_tax_id_valid"] is False
+    assert result["needs_review"] is False
+    assert "tax_id_errors" not in result["validation"]
+    assert "missing_fields" not in result["validation"]
+
+
 def test_documento_pobre_necesita_revision():
     result = process_document("nota.txt", b"Nota interna sin datos fiscales relevantes")
     assert result["confidence"] < 0.5
