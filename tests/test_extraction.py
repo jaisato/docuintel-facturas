@@ -82,6 +82,41 @@ class TestParseDate:
         """Si la primera no pasaba la comprobacion se dejaba de buscar en su formato."""
         assert parse_date(texto) == "2026-06-15"
 
+    @pytest.mark.parametrize(
+        "texto",
+        [
+            "Periodo de facturacion: 01/05/2026 - 31/05/2026\nFecha de emision: 15/06/2026",
+            "Vencimiento: 15/07/2026\nFecha factura: 15/06/2026",
+            "Fecha de vencimiento: 15/07/2026\nFecha: 15/06/2026",
+            "Fecha factura rectificada: 01/03/2026\nFecha de expedición: 15/06/2026",
+            "Pedido del 01/06/2026\nFECHA EMISIÓN FACTURA: 15 de junio de 2026",
+            "Lectura 31/05/2026. Fecha de la factura 15-06-2026",
+            "Fecha de emision: 31/02/2026\nFecha de factura: 15/06/2026",
+        ],
+    )
+    def test_la_fecha_de_emision_es_la_de_su_etiqueta(self, texto):
+        """Salia la primera fecha del texto: el vencimiento, el principio del periodo de
+        facturacion o la fecha del pedido, si se imprimian antes que ella."""
+        assert parse_date(texto) == "2026-06-15"
+
+    @pytest.mark.parametrize(
+        ("texto", "fecha"),
+        [
+            ("Fecha: 2026-06-15", "2026-06-15"),
+            ("Invoice date: 2026-06-15T10:30:00Z", "2026-06-15"),
+            ("emitida 2026-06-15", "2026-06-15"),
+            ("2026-02-30", None),
+            ("Pedido 2026-06-150", None),
+        ],
+    )
+    def test_fecha_iso(self, texto, fecha):
+        """AAAA-MM-DD no se reconocia: la factura salia sin fecha o con otra."""
+        assert parse_date(texto) == fecha
+
+    def test_sin_etiqueta_una_iso_va_despues_de_las_demas(self):
+        """Sin etiqueta, AAAA-MM-DD tambien puede ser un numero de pedido o de serie."""
+        assert parse_date("Pedido 2026-06-01, emitida el 15 de junio de 2026") == "2026-06-15"
+
 
 class TestInvoiceParser:
     def test_factura_completa(self, sample_invoice_text):
@@ -95,6 +130,12 @@ class TestInvoiceParser:
         assert fields.tax_amount == 1050.0
         assert fields.total_amount == 6050.0
         assert fields.iban == "ES9121000418450200051332"
+
+    def test_el_periodo_y_el_vencimiento_impresos_antes_no_son_la_fecha(
+        self, sample_invoice_text
+    ):
+        encima = "Periodo de facturacion: 01/05/2026 - 31/05/2026\nVencimiento: 15/07/2026\n"
+        assert InvoiceParser().parse(encima + sample_invoice_text).issue_date == "2026-06-15"
 
     def test_texto_sin_datos(self):
         fields = InvoiceParser().parse("Esto es un correo sin informacion fiscal.")
