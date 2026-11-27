@@ -81,7 +81,19 @@ def parse_amount(raw: str) -> float | None:
 
 
 _NUMERIC_DATE = re.compile(r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})\b")
+# AAAA-MM-DD, la de muchos programas de facturacion; puede seguirle la hora ("T10:30").
+_ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})(?!\d)")
 _LONG_DATE = re.compile(r"\b(\d{1,2})\s+de\s+([a-zA-Z]+)\s+de\s+(\d{4})\b", re.IGNORECASE)
+# La etiqueta de la fecha de expedicion: "Fecha de emision", "Fecha emision factura",
+# "Fecha de expedicion", "Fecha (de la) factura", "Invoice date". Las otras fechas de
+# una factura (vencimiento, periodo de facturacion, lectura, pedido) llevan la suya.
+_ISSUE_DATE_LABEL = re.compile(
+    r"\b(?:fecha\s+(?:de\s+)?(?:(?:emisi[oó]n|expedici[oó]n)(?:\s+(?:de\s+)?(?:la\s+)?factura)?"
+    r"|(?:la\s+)?factura)|(?:invoice|issue)\s+date)(?:\s*:)?\s*",
+    re.IGNORECASE,
+)
+# "Fecha:" a secas: lo siguiente, si ninguna fecha lleva la etiqueta de la de expedicion.
+_DATE_LABEL = re.compile(r"\bfecha(?:\s*:)?\s*", re.IGNORECASE)
 
 
 def _iso_date(year: int, month: int, day: int) -> str | None:
@@ -91,23 +103,44 @@ def _iso_date(year: int, month: int, day: int) -> str | None:
         return None
 
 
+def _date_at(text: str, position: int) -> str | None:
+    """La fecha que empieza justo en `position`, en ISO, si existe."""
+    if match := _NUMERIC_DATE.match(text, position):
+        return _iso_date(int(match[3]), int(match[2]), int(match[1]))
+    if match := _ISO_DATE.match(text, position):
+        return _iso_date(int(match[1]), int(match[2]), int(match[3]))
+    if match := _LONG_DATE.match(text, position):
+        month = MONTHS_ES.get(match[2].lower())
+        return _iso_date(int(match[3]), month, int(match[1])) if month else None
+    return None
+
+
 def parse_date(text: str) -> str | None:
-    """Devuelve la primera fecha valida encontrada en formato ISO (antes las numericas).
+    """La fecha de emision de la factura, en formato ISO.
+
+    Primero la que va tras su etiqueta ("Fecha de emision: 15/06/2026"), despues la
+    que va tras "Fecha:" a secas y, si no hay ninguna, la primera fecha valida del
+    texto (antes las numericas, luego las largas y, al final, las ISO, que tambien
+    pueden ser un numero de pedido). Tomar siempre la primera daba el vencimiento o el
+    principio del periodo de facturacion cuando se imprimen antes que ella, y la
+    factura pasaba sin revision con la fecha (y el trimestre del IVA) de otra cosa.
 
     Una fecha que no existe se salta y se sigue buscando: antes salia tal cual
     ("31/02/2026" daba "2026-02-31", que no es una fecha ISO) o, si no pasaba la
     comprobacion de rangos, se dejaba de buscar en ese formato aunque hubiera otra
     fecha valida mas abajo.
     """
-    for match in _NUMERIC_DATE.finditer(text):
-        iso = _iso_date(int(match[3]), int(match[2]), int(match[1]))
-        if iso:
-            return iso
-    for match in _LONG_DATE.finditer(text):
-        month = MONTHS_ES.get(match[2].lower())
-        iso = _iso_date(int(match[3]), month, int(match[1])) if month else None
-        if iso:
-            return iso
+    text = _WHITESPACE_RUN.sub(" ", text)
+    for label in (_ISSUE_DATE_LABEL, _DATE_LABEL):
+        for match in label.finditer(text):
+            iso = _date_at(text, match.end())
+            if iso:
+                return iso
+    for pattern in (_NUMERIC_DATE, _LONG_DATE, _ISO_DATE):
+        for match in pattern.finditer(text):
+            iso = _date_at(text, match.start())
+            if iso:
+                return iso
     return None
 
 

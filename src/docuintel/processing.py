@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 _KNOWN_ERRORS = {
     "PdfReadError": "PDF ilegible o danado",
     "PdfStreamError": "PDF ilegible o danado",
+    # pypdf corta asi un PDF roto u hostil (xref que declara mas entradas de las que
+    # caben, bucles, limites de descompresion); no hereda de PdfReadError.
+    "LimitReachedError": "PDF ilegible o danado",
     "EmptyFileError": "PDF vacio",
     "FileNotDecryptedError": "PDF cifrado: no se puede extraer el texto",
     "UnidentifiedImageError": "Imagen ilegible o en un formato no reconocido",

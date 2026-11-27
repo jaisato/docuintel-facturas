@@ -104,6 +104,51 @@ def test_un_codigo_que_no_es_un_iban_no_manda_la_factura_a_revision(sample_invoi
     assert "iban_errors" not in result["validation"]
 
 
+@pytest.mark.parametrize(
+    ("quitar", "falta"),
+    [
+        (["FACTURA Nº: 2026-0147"], "invoice_number"),
+        # Sin la fecha de emision saldria el vencimiento: se quitan las dos
+        (["Fecha de emision: 15/06/2026", "Vencimiento: 15 de julio de 2026"], "issue_date"),
+        # Sin el CIF del emisor el NIF del cliente pasaria a ser el del emisor
+        (["CIF: A58818501", "NIF Cliente: B65410011"], "emitter_tax_id"),
+    ],
+)
+def test_sin_numero_fecha_o_nif_del_emisor_va_a_revision(sample_invoice_text, quitar, falta):
+    """Con un solo campo ausente la confianza se quedaba en 0,88, por encima del umbral:
+    la factura pasaba sin revision y sin un dato sin el que no se puede registrar."""
+    factura = sample_invoice_text
+    for linea in quitar:
+        assert linea in factura
+        factura = factura.replace(linea, "")
+    result = process_document("factura.txt", factura.encode("utf-8"))
+    assert result["fields"][falta] is None
+    assert result["confidence"] == 0.88
+    assert result["needs_review"] is True
+    assert result["validation"]["missing_fields"] == [falta]
+
+
+def test_un_nif_del_emisor_que_no_valida_manda_la_factura_a_revision(sample_invoice_text):
+    factura = sample_invoice_text.replace("CIF: A58818501", "CIF: A58818502")
+    result = process_document("factura.txt", factura.encode("utf-8"))
+    assert result["validation"]["emitter_tax_id_valid"] is False
+    assert result["confidence"] == 0.9
+    assert result["needs_review"] is True
+    assert result["validation"]["tax_id_errors"] == [
+        "El NIF del emisor A58818502 no supera su control: puede llevar una errata"
+    ]
+
+
+def test_el_nif_del_cliente_que_no_valida_no_la_fuerza(sample_invoice_text):
+    """El cliente es quien recibe la factura: su NIF lo conoce sin leerlo de ella."""
+    factura = sample_invoice_text.replace("B65410011", "B65410012")
+    result = process_document("factura.txt", factura.encode("utf-8"))
+    assert result["validation"]["customer_tax_id_valid"] is False
+    assert result["needs_review"] is False
+    assert "tax_id_errors" not in result["validation"]
+    assert "missing_fields" not in result["validation"]
+
+
 def test_documento_pobre_necesita_revision():
     result = process_document("nota.txt", b"Nota interna sin datos fiscales relevantes")
     assert result["confidence"] < 0.5
@@ -126,6 +171,106 @@ def _pdf_en_blanco(*tamanos):
     buf = io.BytesIO()
     writer.write(buf)
     return buf.getvalue()
+
+
+def _pdf_con_texto(texto: str, algoritmo: str | None = None, contrasena: str = "") -> bytes:
+    """Un PDF de una pagina con `texto` en Helvetica, una linea por renglon.
+
+    Con `algoritmo` sale cifrado como los que generan muchos programas de facturacion:
+    sin contrasena de apertura (`contrasena` vacia), solo con la de propietario, que
+    impide editarlo; cualquier visor lo abre sin pedir nada.
+    """
+    import io
+
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    pagina = writer.add_blank_page(width=595, height=842)
+    fuente = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    pagina[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): fuente})}
+    )
+    renglones = []
+    for linea in texto.splitlines():
+        escapada = linea.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        renglones.append(f"({escapada}) Tj 0 -14 Td")
+    contenido = DecodedStreamObject()
+    contenido.set_data(f"BT /F1 11 Tf 72 790 Td {' '.join(renglones)} ET".encode("latin-1"))
+    pagina.replace_contents(contenido)
+    if algoritmo:
+        writer.encrypt(
+            user_password=contrasena, owner_password="propietario", algorithm=algoritmo
+        )
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+FACTURA_EN_PDF = """ACME CONSULTORIA TECNOLOGICA S.A.
+CIF: A58818501
+FACTURA No: 2026-0147
+Fecha de emision: 15/06/2026
+NIF Cliente: B65410011
+Base imponible: 5.000,00 EUR
+IVA (21%): 1.050,00 EUR
+TOTAL FACTURA: 6.050,00 EUR
+IBAN: ES91 2100 0418 4502 0005 1332"""
+
+
+@pytest.mark.parametrize("algoritmo", [None, "RC4-128", "AES-128", "AES-256"])
+def test_un_pdf_cifrado_sin_contrasena_de_apertura_se_lee(algoritmo):
+    """Los cifrados con AES salian con «Error interno procesando el documento»: pypdf
+    necesita cryptography para descifrarlos (DependencyError) y no estaba instalada.
+    Solo los RC4, mas antiguos, se leian."""
+    result = process_document("factura.pdf", _pdf_con_texto(FACTURA_EN_PDF, algoritmo))
+    assert result["fields"]["invoice_number"] == "2026-0147"
+    assert result["fields"]["total_amount"] == 6050.0
+    assert result["fields"]["iban"] == "ES9121000418450200051332"
+    assert result["needs_review"] is False
+
+
+@pytest.mark.parametrize("algoritmo", ["RC4-128", "AES-256"])
+def test_un_pdf_con_contrasena_de_apertura_dice_que_esta_cifrado(algoritmo):
+    from docuintel.processing import public_error
+
+    pdf = _pdf_con_texto(FACTURA_EN_PDF, algoritmo, contrasena="secreta")
+    with pytest.raises(Exception) as info:
+        process_document("factura.pdf", pdf)
+    assert public_error(info.value) == "PDF cifrado: no se puede extraer el texto"
+
+
+def test_un_pdf_que_pypdf_corta_por_sus_limites_no_es_un_error_interno():
+    """pypdf corta con LimitReachedError, que no hereda de PdfReadError, un PDF roto u
+    hostil (aqui, una tabla xref que declara 100000 entradas en un fichero de 400 bytes):
+    salia «Error interno procesando el documento», como un fallo del servidor."""
+    from docuintel.processing import public_error
+
+    objetos = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+    ]
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for numero, cuerpo in enumerate(objetos, start=1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n%s\nendobj\n" % (numero, cuerpo)
+    xref = len(pdf)
+    pdf += b"xref\n0 100000\n0000000000 65535 f \n"
+    pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    pdf += b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref
+
+    with pytest.raises(Exception) as info:
+        process_document("factura.pdf", pdf)
+    assert type(info.value).__name__ == "LimitReachedError"
+    assert public_error(info.value) == "PDF ilegible o danado"
 
 
 def _ocr_simulado(monkeypatch, tamanos=None, consultas=None):
@@ -306,6 +451,63 @@ def test_ocr_de_imagen_rechaza_las_que_pillow_solo_avisa(monkeypatch):
     ) as info:
         ocr.extract_text("grande.jpg", _imagen("JPEG", (12, 12)))
     assert public_error(info.value) == "Imagen demasiado grande"
+
+
+def _foto(formato, orientacion=None):
+    """Una «foto» de 40 x 20 pixeles con un punto negro arriba a la izquierda y, si se
+    da, la orientacion EXIF con la que la guarda la camara de un movil."""
+    import io
+
+    from PIL import Image
+
+    imagen = Image.new("L", (40, 20), color=255)
+    imagen.putpixel((0, 0), 0)
+    exif = Image.Exif()
+    if orientacion:
+        exif[0x0112] = orientacion
+    buf = io.BytesIO()
+    imagen.save(buf, format=formato, exif=exif)
+    return buf.getvalue()
+
+
+def _tesseract_que_mira(monkeypatch) -> list:
+    """Sustituye pytesseract por uno que guarda una copia de cada imagen que recibe."""
+    import sys
+    import types
+
+    vistas = []
+
+    def image_to_string(imagen, **kwargs):
+        vistas.append(imagen.copy())
+        return ""
+
+    monkeypatch.setitem(
+        sys.modules, "pytesseract", types.SimpleNamespace(image_to_string=image_to_string)
+    )
+    return vistas
+
+
+@pytest.mark.parametrize(
+    ("orientacion", "tamano", "punto"),
+    # 6: tomada en vertical, se ve derecha girandola 90 grados a la derecha; 8, a la
+    # izquierda; 3, boca abajo. 1 o sin etiqueta: tal cual.
+    [(6, (20, 40), (19, 0)), (8, (20, 40), (0, 39)), (3, (40, 20), (39, 19)),
+     (1, (40, 20), (0, 0)), (None, (40, 20), (0, 0))],
+)
+@pytest.mark.parametrize("formato", ["JPEG", "PNG", "TIFF"])
+def test_la_foto_de_una_factura_llega_derecha_a_tesseract(
+    monkeypatch, formato, orientacion, tamano, punto
+):
+    """pytesseract vuelve a guardar la imagen sin su EXIF: la foto de un movil (pixeles
+    del sensor y orientacion en la etiqueta) le llegaba tumbada a tesseract."""
+    from docuintel import ocr
+
+    vistas = _tesseract_que_mira(monkeypatch)
+    ocr.extract_text(f"foto.{formato.lower()}", _foto(formato, orientacion))
+    assert len(vistas) == 1
+    assert vistas[0].size == tamano
+    # El punto negro donde se ve en un visor (el JPEG mueve un poco los valores)
+    assert vistas[0].getpixel(punto) < 128
 
 
 def test_extraccion_de_texto_de_pdf_limita_las_paginas(monkeypatch):

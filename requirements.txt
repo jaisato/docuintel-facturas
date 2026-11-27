@@ -10,7 +10,13 @@ python-multipart>=0.0.31
 sqlalchemy>=2.0,<3.0
 psycopg[binary]>=3.2,<4.0
 celery[redis]>=5.7,<6.0
-pypdf>=6.21.4,<7.0
+# pypdf 7.x trae el endurecimiento ante PDF maliciosos que no llega a la 6.x (offsets
+# de object streams, tamano de imagenes, cross-reference streams, page labels).
+pypdf>=7.1.1,<8.0
+# Sin ella pypdf no descifra AES: los PDF protegidos solo con contrasena de propietario
+# (los que generan muchos programas de facturacion) fallaban con DependencyError.
+# 50.0 es la primera sin avisos conocidos.
+cryptography>=50.0.2
 pdf2image>=1.17,<2.0
 pytesseract>=0.3.13,<1.0
 Pillow>=13.0,<14.0
