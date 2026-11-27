@@ -246,6 +246,33 @@ def test_un_pdf_con_contrasena_de_apertura_dice_que_esta_cifrado(algoritmo):
     assert public_error(info.value) == "PDF cifrado: no se puede extraer el texto"
 
 
+def test_un_pdf_que_pypdf_corta_por_sus_limites_no_es_un_error_interno():
+    """pypdf corta con LimitReachedError, que no hereda de PdfReadError, un PDF roto u
+    hostil (aqui, una tabla xref que declara 100000 entradas en un fichero de 400 bytes):
+    salia «Error interno procesando el documento», como un fallo del servidor."""
+    from docuintel.processing import public_error
+
+    objetos = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+    ]
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for numero, cuerpo in enumerate(objetos, start=1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n%s\nendobj\n" % (numero, cuerpo)
+    xref = len(pdf)
+    pdf += b"xref\n0 100000\n0000000000 65535 f \n"
+    pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    pdf += b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref
+
+    with pytest.raises(Exception) as info:
+        process_document("factura.pdf", pdf)
+    assert type(info.value).__name__ == "LimitReachedError"
+    assert public_error(info.value) == "PDF ilegible o danado"
+
+
 def _ocr_simulado(monkeypatch, tamanos=None, consultas=None):
     """pdfinfo, pdftoppm y pytesseract de mentira: registran cada llamada.
 
