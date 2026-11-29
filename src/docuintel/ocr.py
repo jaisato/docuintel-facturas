@@ -4,7 +4,7 @@ Estrategia:
   1. `.txt`             -> decodificacion directa (util para demos y tests).
   2. `.pdf` con texto   -> pypdf (rapido, sin OCR).
   3. `.pdf` escaneado   -> poppler (pdfinfo, pdftoppm) + Tesseract (requiere binarios).
-  4. `.png/.jpg/.tiff`  -> Tesseract.
+  4. `.png/.jpg/.tif`   -> Tesseract.
 """
 
 from __future__ import annotations
@@ -26,7 +26,10 @@ class TesseractTimeoutError(RuntimeError):
     """tesseract no termino en OCR_SUBPROCESS_TIMEOUT_SECONDS y se le ha matado."""
 
 
-SUPPORTED_EXTENSIONS = {".txt", ".pdf", ".png", ".jpg", ".jpeg", ".tiff"}
+# Imagenes que se pasan por OCR. «.tif» es la extension con la que guardan el TIFF la
+# mayoria de escaneres y Windows: sin ella, el escaneo de una factura recibia un 415.
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+SUPPORTED_EXTENSIONS = {".txt", ".pdf"} | IMAGE_EXTENSIONS
 # Decodificadores de Pillow que se aceptan para las imagenes subidas: los de las
 # extensiones soportadas. Sin la lista, Image.open probaba todos los que trae
 # Pillow (PSD, EPS, PCX, SGI...) con cualquier fichero renombrado a .png.
@@ -67,7 +70,7 @@ def extract_text(
         if len(text.strip()) >= min_pdf_text_chars:
             return text
         return _ocr_pdf(content, ocr_language, max_ocr_pages)
-    if ext in {".png", ".jpg", ".jpeg", ".tiff"}:
+    if ext in IMAGE_EXTENSIONS:
         return _ocr_image(content, ocr_language)
     raise UnsupportedFormatError(
         f"Formato no soportado: {ext or filename}. Soportados: {sorted(SUPPORTED_EXTENSIONS)}"

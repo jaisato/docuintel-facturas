@@ -437,6 +437,16 @@ def test_ocr_de_imagen_solo_acepta_los_formatos_soportados(monkeypatch):
     assert len(reconocidas) == 1
 
 
+@pytest.mark.parametrize("nombre", ["escaneo.tif", "ESCANEO.TIF", "escaneo.tiff"])
+def test_ocr_de_imagen_acepta_el_tiff_con_las_dos_extensiones(monkeypatch, nombre):
+    """«.tif» es como guardan el TIFF la mayoria de escaneres: antes daba un 415."""
+    from docuintel import ocr
+
+    _, reconocidas = _ocr_simulado(monkeypatch)
+    assert ocr.extract_text(nombre, _imagen("TIFF")).startswith("texto de")
+    assert len(reconocidas) == 1
+
+
 def test_ocr_de_imagen_rechaza_las_que_pillow_solo_avisa(monkeypatch):
     from PIL import Image
 
