@@ -31,6 +31,18 @@ def test_formato_no_soportado(client):
     assert resp.status_code == 415
 
 
+def test_un_escaneo_tif_se_acepta(client):
+    """La subida de un «factura.tif» se rechazaba con 415 antes de llegar al OCR."""
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("L", (8, 8), color=255).save(buf, format="TIFF")
+    resp = client.post("/documents", files={"file": ("factura.tif", io.BytesIO(buf.getvalue()))})
+    assert resp.status_code == 202, resp.text
+    doc = client.get(f"/documents/{resp.json()['document_id']}").json()
+    assert doc["filename"] == "factura.tif"
+
+
 def test_fichero_vacio(client):
     resp = client.post("/documents", files={"file": ("vacia.txt", io.BytesIO(b""))})
     assert resp.status_code == 422

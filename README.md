@@ -107,7 +107,8 @@ Guía completa: [`deploy/DESPLIEGUE_NETCUP.md`](deploy/DESPLIEGUE_NETCUP.md). Re
   de 5 × 5 m). El tamaño de cada página se le pregunta a poppler (`pdfinfo`), que es quien la
   rasteriza: pypdf no lee igual un PDF con claves repetidas. Se rasteriza el CropBox, lo que
   muestra un visor, y una página que no cabe ni a 1 dpi se rechaza. Las imágenes solo se
-  decodifican como PNG, JPEG o TIFF, y pdfinfo, pdftoppm y tesseract corren todos con timeout
+  decodifican como PNG, JPEG o TIFF (`.tif` o `.tiff`; de un TIFF de varias páginas se leen todas, hasta
+  `DOCU_MAX_OCR_PAGES`, el tope de los PDF escaneados), y pdfinfo, pdftoppm y tesseract corren todos con timeout
   para que no sigan vivos tras el límite de Celery (a pdftoppm se le llama directamente:
   `pdf2image` ejecutaba antes, por su cuenta, un `pdfinfo` sin plazo).
 - Los ficheros nunca salen del VPS (requisito habitual de cumplimiento en banca/seguros).

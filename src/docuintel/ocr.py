@@ -4,7 +4,7 @@ Estrategia:
   1. `.txt`             -> decodificacion directa (util para demos y tests).
   2. `.pdf` con texto   -> pypdf (rapido, sin OCR).
   3. `.pdf` escaneado   -> poppler (pdfinfo, pdftoppm) + Tesseract (requiere binarios).
-  4. `.png/.jpg/.tiff`  -> Tesseract.
+  4. `.png/.jpg/.tif`   -> Tesseract.
 """
 
 from __future__ import annotations
@@ -26,7 +26,10 @@ class TesseractTimeoutError(RuntimeError):
     """tesseract no termino en OCR_SUBPROCESS_TIMEOUT_SECONDS y se le ha matado."""
 
 
-SUPPORTED_EXTENSIONS = {".txt", ".pdf", ".png", ".jpg", ".jpeg", ".tiff"}
+# Imagenes que se pasan por OCR. «.tif» es la extension con la que guardan el TIFF la
+# mayoria de escaneres y Windows: sin ella, el escaneo de una factura recibia un 415.
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+SUPPORTED_EXTENSIONS = {".txt", ".pdf"} | IMAGE_EXTENSIONS
 # Decodificadores de Pillow que se aceptan para las imagenes subidas: los de las
 # extensiones soportadas. Sin la lista, Image.open probaba todos los que trae
 # Pillow (PSD, EPS, PCX, SGI...) con cualquier fichero renombrado a .png.
@@ -67,8 +70,8 @@ def extract_text(
         if len(text.strip()) >= min_pdf_text_chars:
             return text
         return _ocr_pdf(content, ocr_language, max_ocr_pages)
-    if ext in {".png", ".jpg", ".jpeg", ".tiff"}:
-        return _ocr_image(content, ocr_language)
+    if ext in IMAGE_EXTENSIONS:
+        return _ocr_image(content, ocr_language, max_ocr_pages)
     raise UnsupportedFormatError(
         f"Formato no soportado: {ext or filename}. Soportados: {sorted(SUPPORTED_EXTENSIONS)}"
     )
@@ -194,19 +197,42 @@ def _ocr_pdf(content: bytes, language: str, max_pages: int) -> str:
     return "\n\n".join(texts)
 
 
-def _ocr_image(content: bytes, language: str) -> str:
-    from PIL import Image, ImageOps
+def _ocr_image(content: bytes, language: str, max_pages: int = 10) -> str:
+    from PIL import Image, ImageOps, UnidentifiedImageError
 
     image = Image.open(io.BytesIO(content), formats=IMAGE_FORMATS)
-    # Pillow solo avisa entre MAX_IMAGE_PIXELS y el doble (89 a 179 Mpx): una
-    # imagen asi ocupa cientos de MB al decodificarla, y otro tanto en tesseract.
-    if image.width * image.height > (Image.MAX_IMAGE_PIXELS or math.inf):
-        raise Image.DecompressionBombError(
-            f"Imagen de {image.width}x{image.height} pixeles: demasiado grande"
-        )
-    # La foto de una factura hecha con el movil guarda los pixeles como los da el
-    # sensor y la orientacion en la etiqueta EXIF: un visor la muestra derecha, pero
-    # pytesseract la vuelve a guardar sin EXIF y tesseract (que no detecta el giro
-    # por defecto) la leia tumbada. Se gira aqui, sobre la misma imagen.
-    ImageOps.exif_transpose(image, in_place=True)
-    return _tesseract(image, language)
+    # Un TIFF de escaner trae una pagina por fotograma. Leyendo solo el primero, el
+    # resto de la factura (los totales suelen ir en la ultima hoja) se perdia sin
+    # ningun aviso. Solo en TIFF (un JPEG de movil puede traer una miniatura como
+    # segundo fotograma) y con el mismo tope de paginas que los PDF escaneados.
+    last_page = max(1, max_pages) if image.format == "TIFF" else 1
+    texts: list[str] = []
+    for number in range(last_page):
+        try:
+            # De una en una y sin `n_frames`, que recorre el fichero entero para
+            # contarlas: un TIFF de pocos MB puede declarar decenas de miles.
+            image.seek(number)
+        except EOFError:
+            break  # no hay mas paginas
+        except Exception as exc:  # noqa: BLE001 - Pillow falla de varias formas
+            # Un TIFF cortado a media subida: la pagina siguiente no se puede leer.
+            raise UnidentifiedImageError("TIFF truncado o danado") from exc
+        # Pillow solo avisa entre MAX_IMAGE_PIXELS y el doble (89 a 179 Mpx), y solo
+        # mira la primera pagina: una imagen asi ocupa cientos de MB al decodificarla,
+        # y otro tanto en tesseract.
+        if image.width * image.height > (Image.MAX_IMAGE_PIXELS or math.inf):
+            raise Image.DecompressionBombError(
+                f"Imagen de {image.width}x{image.height} pixeles: demasiado grande"
+            )
+        # La foto de una factura hecha con el movil guarda los pixeles como los da el
+        # sensor y la orientacion en la etiqueta EXIF: un visor la muestra derecha, pero
+        # pytesseract la vuelve a guardar sin EXIF y tesseract (que no detecta el giro
+        # por defecto) la leia tumbada. Se gira aqui, sobre la misma imagen.
+        try:
+            ImageOps.exif_transpose(image, in_place=True)
+        except OSError as exc:
+            # exif_transpose decodifica la imagen: una cortada a media subida falla
+            # aqui, y como OSError salia con «Error interno procesando el documento».
+            raise UnidentifiedImageError("Imagen truncada o danada") from exc
+        texts.append(_tesseract(image, language))
+    return "\n\n".join(texts)
