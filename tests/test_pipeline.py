@@ -447,6 +447,72 @@ def test_ocr_de_imagen_acepta_el_tiff_con_las_dos_extensiones(monkeypatch, nombr
     assert len(reconocidas) == 1
 
 
+def _tiff_de_varias_paginas(paginas, tamano=(8, 8)):
+    """Un TIFF como el de un escaner: una pagina por fotograma, de gris 1, 2, 3..."""
+    import io
+
+    from PIL import Image
+
+    hojas = [Image.new("L", tamano, color=numero) for numero in range(1, paginas + 1)]
+    buf = io.BytesIO()
+    hojas[0].save(buf, format="TIFF", save_all=True, append_images=hojas[1:])
+    return buf.getvalue()
+
+
+def test_ocr_de_un_tiff_de_varias_paginas_las_lee_todas(monkeypatch):
+    """Solo se leia la primera hoja: el resto de la factura se perdia sin aviso."""
+    from docuintel import ocr
+
+    _, reconocidas = _ocr_simulado(monkeypatch)
+    texto = ocr.extract_text("escaneo.tif", _tiff_de_varias_paginas(3))
+    assert texto == "texto de pagina-1\n\ntexto de pagina-2\n\ntexto de pagina-3"
+    assert len(reconocidas) == 3
+
+
+def test_ocr_de_un_tiff_respeta_el_tope_de_paginas(monkeypatch):
+    """El mismo MAX_OCR_PAGES que acota los PDF escaneados."""
+    from docuintel import ocr
+
+    _, reconocidas = _ocr_simulado(monkeypatch)
+    texto = ocr.extract_text("escaneo.tif", _tiff_de_varias_paginas(5), max_ocr_pages=2)
+    assert texto == "texto de pagina-1\n\ntexto de pagina-2"
+    assert len(reconocidas) == 2
+
+
+def test_ocr_de_un_tiff_rechaza_una_pagina_posterior_demasiado_grande(monkeypatch):
+    """Pillow solo comprueba el tamano de la primera pagina al abrir el fichero."""
+    import io
+
+    from PIL import Image
+
+    from docuintel import ocr
+
+    _, reconocidas = _ocr_simulado(monkeypatch)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    buf = io.BytesIO()
+    Image.new("L", (8, 8), color=1).save(
+        buf, format="TIFF", save_all=True, append_images=[Image.new("L", (20, 20), color=2)]
+    )
+    with pytest.raises(Image.DecompressionBombError):
+        ocr.extract_text("escaneo.tif", buf.getvalue())
+    assert len(reconocidas) == 1
+
+
+@pytest.mark.parametrize("paginas", [1, 3])
+def test_ocr_de_un_tiff_cortado_es_una_imagen_ilegible(monkeypatch, paginas):
+    """Un TIFF cortado a media subida: error claro, no «Error interno»."""
+    from PIL import UnidentifiedImageError
+
+    from docuintel import ocr
+    from docuintel.processing import public_error
+
+    _ocr_simulado(monkeypatch)
+    entero = _tiff_de_varias_paginas(paginas, tamano=(64, 64))
+    with pytest.raises(UnidentifiedImageError) as error:
+        ocr.extract_text("escaneo.tif", entero[: len(entero) // 2])
+    assert public_error(error.value) == "Imagen ilegible o en un formato no reconocido"
+
+
 def test_ocr_de_imagen_rechaza_las_que_pillow_solo_avisa(monkeypatch):
     from PIL import Image
 
