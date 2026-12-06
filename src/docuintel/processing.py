@@ -29,6 +29,12 @@ _KNOWN_ERRORS = {
     "TesseractNotFoundError": "OCR no disponible en el servidor",
     "TesseractTimeoutError": "Tiempo de procesado agotado",
     "PDFPopplerTimeoutError": "Tiempo de procesado agotado",
+    # pdf2image (pdfinfo). Un PDF que pypdf recompone (p. ej. sin /Root en el trailer)
+    # pero que poppler no puede abrir llega al OCR sin texto y pdfinfo no da sus
+    # paginas: es el PDF del cliente el que esta danado, no un fallo del servidor.
+    "PDFPageCountError": "PDF ilegible o danado",
+    "PDFSyntaxError": "PDF ilegible o danado",
+    "PDFInfoNotInstalledError": "OCR no disponible en el servidor",
 }
 
 

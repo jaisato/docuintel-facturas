@@ -177,3 +177,37 @@ def test_un_tesseract_que_falla_no_se_confunde_con_un_plazo_agotado(tesseract_de
         ocr.extract_text("escaneo.png", _imagen())
     assert not isinstance(info.value, ocr.TesseractTimeoutError)
     assert public_error(info.value) == "Error interno procesando el documento"
+
+
+def test_un_pdf_que_poppler_no_puede_abrir_es_un_pdf_danado(
+    poppler_de_mentira, tesseract_de_mentira
+):
+    """pypdf recompone un PDF sin /Root en el trailer y, sin texto, lo manda al OCR; ahi
+    pdfinfo no da sus paginas y pdf2image lanza PDFPageCountError. El documento salia con
+    «Error interno procesando el documento», como si fallara el servidor."""
+    from pdf2image.exceptions import PDFPageCountError
+
+    from docuintel import ocr
+    from docuintel.processing import public_error
+
+    instalar, _ = poppler_de_mentira
+    # Lo que escribe el pdfinfo de verdad con ese PDF: nada por la salida estandar.
+    instalar(pdfinfo='echo "Syntax Error: Couldn\'t find trailer dictionary" >&2\nexit 1\n')
+    tesseract_de_mentira('printf "texto" > "$2.txt"\n')
+
+    with pytest.raises(PDFPageCountError) as info:
+        ocr._ocr_pdf(b"%PDF-1.4 de mentira", "spa", 1)
+    assert public_error(info.value) == "PDF ilegible o danado"
+
+
+def test_sin_poppler_el_ocr_de_pdf_no_esta_disponible(tmp_path, monkeypatch):
+    from pdf2image.exceptions import PDFInfoNotInstalledError
+
+    from docuintel import ocr
+    from docuintel.processing import public_error
+
+    # Un PATH sin pdfinfo ni pdftoppm.
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(PDFInfoNotInstalledError) as info:
+        ocr._ocr_pdf(b"%PDF-1.4 de mentira", "spa", 1)
+    assert public_error(info.value) == "OCR no disponible en el servidor"
